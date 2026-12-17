@@ -76,7 +76,12 @@ class UserService:
         )
 
     def create_admin(self, user_create: UserCreate, password: str) -> UserResponse:
-        """Crée un administrateur avec son compte associé."""
+        """Crée un administrateur avec son compte associé.
+
+        Note: Si la création du Compte échoue après la création du User,
+        l'utilisateur reste orphelin. Une transaction MongoDB (réplica set)
+        serait nécessaire pour l'atomicité complète.
+        """
         email_normalized = user_create.email.lower().strip()
 
         # Vérifier doublon email
@@ -97,12 +102,18 @@ class UserService:
         admin_created = self.user_dao.create(admin)
 
         # Créer le compte associé
-        compte = Compte(
-            user_id=admin_created.id,
-            password_hash=password_hash,
-            actif=True,
-        )
-        self.compte_dao.create(compte)
+        try:
+            compte = Compte(
+                user_id=admin_created.id,
+                password_hash=password_hash,
+                actif=True,
+            )
+            self.compte_dao.create(compte)
+        except Exception as e:
+            # Compensation : supprimer l'utilisateur créé
+            # Note: Pas de méthode delete dans le DAO pour l'instant
+            # En production, utiliser une transaction MongoDB (réplica set requis)
+            raise RuntimeError(f"Échec création compte pour {admin_created.id}: {e}")
 
         return self._to_response(admin_created)
 
@@ -152,21 +163,27 @@ class UserService:
             if existing and existing.id != user_id:
                 raise UserEmailAlreadyExistsError(f"L'email {email_normalized} est déjà utilisé.")
 
+        # Interdire modification implicite du rôle
+        if user_update.model_fields_set and 'role' in user_update.model_fields_set:
+            raise UserRoleChangeError("Le changement de rôle n'est pas autorisé via cette méthode.")
+
         # Appliquer les modifications
         update_data = user_update.model_dump(exclude_unset=True)
         if "email" in update_data:
             update_data["email"] = update_data["email"].lower().strip()
 
         updated_user = user.model_copy(update=update_data)
-        # Note: Le DAO create fait un insert, on a besoin d'une méthode update
-        # Pour l'instant, on relance la création (à améliorer avec un update DAO)
-        # Mais on ne peut pas car l'ID existe déjà
-        # On ajoute une méthode update au DAO si nécessaire
+        updated_user = self.user_dao.update(updated_user)
 
         return self._to_response(updated_user)
 
     def deactivate_user(self, user_id: str, requester_id: str) -> None:
-        """Désactive un utilisateur (met compte.actif = False)."""
+        """Désactive un utilisateur (met compte.actif = False).
+
+        Note: La protection du dernier admin n'est PAS atomique sans transaction MongoDB.
+        En standalone, race condition possible entre count() et update().
+        Solution: utiliser find_one_and_update avec condition, ou transactions (réplica set).
+        """
         if user_id == requester_id:
             raise UserCannotSelfDeactivateError("Un administrateur ne peut pas se désactiver lui-même.")
 
@@ -190,9 +207,21 @@ class UserService:
 
         self.compte_service.activate_compte(user_id)
 
+    def reset_password(self, user_id: str, new_password: str) -> None:
+        """Réinitialise le mot de passe d'un utilisateur.
+
+        Note: Les JWT déjà émis restent valides jusqu'à expiration.
+        Pour une révocation immédiate, implémenter une blocklist ou rotation de clé.
+        """
+        user = self.user_dao.find_by_id(user_id)
+        if not user:
+            raise UserNotFoundError(f"Utilisateur {user_id} introuvable.")
+
+        password_hash = hash_password(new_password)
+        self.compte_service.update_password_hash(user_id, password_hash)
+
     def _count_active_admins(self) -> int:
         """Compte le nombre d'administrateurs actifs."""
-        # On doit lister tous les admins et vérifier leurs comptes
         all_users = self.user_dao.list(skip=0, limit=1000)
         count = 0
         for user in all_users:
