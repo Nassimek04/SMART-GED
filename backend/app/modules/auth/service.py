@@ -54,7 +54,7 @@ class AuthService:
         if not verify_password(password, compte.password_hash):
             raise AuthenticationError("Invalid credentials")
 
-        access_token = create_access_token(user.id, settings=self.settings)
+        access_token = create_access_token(user.id, token_version=compte.token_version, settings=self.settings)
         expires_in = self.settings.JWT_ACCESS_TOKEN_EXPIRE_MINUTES * 60
 
         return TokenResponse(

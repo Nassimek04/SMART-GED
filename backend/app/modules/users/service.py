@@ -210,8 +210,9 @@ class UserService:
     def reset_password(self, user_id: str, new_password: str) -> None:
         """Réinitialise le mot de passe d'un utilisateur.
 
-        Note: Les JWT déjà émis restent valides jusqu'à expiration.
-        Pour une révocation immédiate, implémenter une blocklist ou rotation de clé.
+        Incrémente atomiquement token_version pour révoquer les anciens JWT.
+
+        Note: Les JWT déjà émis sont révoqués immédiatement via token_version.
         """
         user = self.user_dao.find_by_id(user_id)
         if not user:

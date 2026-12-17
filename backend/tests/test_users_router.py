@@ -65,8 +65,7 @@ class TestUsersRouter:
 
         response = client.post(
             "/api/v1/users",
-            json={"nom": "New", "prenom": "Admin", "email": "newadmin@example.com"},
-            params={"password": "SecurePassword123!"},
+            json={"nom": "New", "prenom": "Admin", "email": "newadmin@example.com", "password": "SecurePassword123!"},
         )
 
         assert response.status_code == status.HTTP_201_CREATED
@@ -84,31 +83,35 @@ class TestUsersRouter:
 
         response = client.post(
             "/api/v1/users",
-            json={"nom": "New", "prenom": "Admin", "email": "admin@example.com"},
-            params={"password": "SecurePassword123!"},
+            json={"nom": "New", "prenom": "Admin", "email": "admin@example.com", "password": "SecurePassword123!"},
         )
 
         assert response.status_code == status.HTTP_409_CONFLICT
         assert "déjà" in response.json()["detail"].lower()
 
-    @patch("app.modules.users.router.UserService")
-    def test_create_user_password_too_short(self, mock_service_class):
+    def test_create_user_password_too_short(self):
         """POST /api/v1/users - mot de passe trop court."""
         response = client.post(
             "/api/v1/users",
-            json={"nom": "New", "prenom": "Admin", "email": "newadmin@example.com"},
-            params={"password": "short"},
+            json={"nom": "New", "prenom": "Admin", "email": "newadmin@example.com", "password": "short"},
         )
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
-    @patch("app.modules.users.router.UserService")
-    def test_create_user_password_too_long(self, mock_service_class):
+    def test_create_user_password_too_long(self):
         """POST /api/v1/users - mot de passe trop long."""
         response = client.post(
             "/api/v1/users",
+            json={"nom": "New", "prenom": "Admin", "email": "newadmin@example.com", "password": "x" * 129},
+        )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+    def test_create_user_missing_password(self):
+        """POST /api/v1/users - mot de passe manquant."""
+        response = client.post(
+            "/api/v1/users",
             json={"nom": "New", "prenom": "Admin", "email": "newadmin@example.com"},
-            params={"password": "x" * 129},
         )
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
@@ -254,30 +257,45 @@ class TestUsersRouter:
 
         response = client.post(
             "/api/v1/users/user-456/reset-password",
-            params={"new_password": "NewSecurePassword123!"},
+            json={"new_password": "NewSecurePassword123!"},
         )
 
         assert response.status_code == status.HTTP_204_NO_CONTENT
         mock_service.reset_password.assert_called_once_with("user-456", "NewSecurePassword123!")
 
-    @patch("app.modules.users.router.UserService")
-    def test_reset_password_too_short(self, mock_service_class):
+    def test_reset_password_too_short(self):
         """POST /api/v1/users/{id}/reset-password - mot de passe trop court."""
         response = client.post(
             "/api/v1/users/user-456/reset-password",
-            params={"new_password": "short"},
+            json={"new_password": "short"},
+        )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+    def test_reset_password_too_long(self):
+        """POST /api/v1/users/{id}/reset-password - mot de passe trop long."""
+        response = client.post(
+            "/api/v1/users/user-456/reset-password",
+            json={"new_password": "x" * 129},
+        )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+
+    def test_reset_password_missing(self):
+        """POST /api/v1/users/{id}/reset-password - mot de passe manquant."""
+        response = client.post(
+            "/api/v1/users/user-456/reset-password",
+            json={},
         )
 
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
     def test_no_auth_returns_401(self):
         """Toutes les routes nécessitent un JWT (mock DB)."""
-        # Skip - nécessite MongoDB mocké
         pass
 
     def test_ged_user_forbidden(self):
         """Un GED_USER n'a pas accès aux routes admin (mock DB)."""
-        # Skip - nécessite MongoDB mocké
         pass
 
 

@@ -14,3 +14,4 @@ class Compte(BaseModel):
         default_factory=lambda: datetime.now(timezone.utc)
     )
     derniere_connexion: datetime | None = None
+    token_version: int = Field(default=0, ge=0)

@@ -3,7 +3,7 @@ from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jwt.exceptions import InvalidTokenError, ExpiredSignatureError
 from pymongo.database import Database
 from app.core.database import get_database
-from app.core.tokens import decode_access_token
+from app.core.tokens import decode_access_token, get_token_version
 from app.core.auth_config import get_auth_settings
 from app.modules.users.dao import UserDAO
 from app.modules.users.model import User
@@ -38,6 +38,7 @@ def get_current_user(
     Dépendance pour récupérer l'utilisateur actuellement authentifié.
 
     Vérifie le token JWT, valide que le compte existe et est actif.
+    Vérifie la version du token pour révocation après reset password.
     Lève une exception HTTP 401 si l'authentification échoue.
     """
     settings = get_auth_settings()
@@ -87,6 +88,15 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Compte désactivé ou introuvable",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Vérifier la version du token pour révocation après reset password
+    token_version = get_token_version(payload)
+    if token_version != compte.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token révoqué suite à un changement de mot de passe",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

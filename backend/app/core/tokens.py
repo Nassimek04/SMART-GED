@@ -12,10 +12,12 @@ from app.core.auth_config import (
 
 def create_access_token(
     user_id: str,
+    token_version: int = 0,
     expires_delta: timedelta | None = None,
     *,
     settings: AuthSettings | None = None
 ) -> str:
+    """Crée un access token JWT incluant la version de token pour révocation."""
     settings = settings or get_auth_settings()
     if not user_id:
         raise ValueError("User ID is required")
@@ -34,7 +36,8 @@ def create_access_token(
         "jti": str(uuid4()),
         "type": "access",
         "iss": "smartged-ai",
-        "aud": "smartged-api"
+        "aud": "smartged-api",
+        "tv": token_version,  # token version for revocation
     }
     return jwt.encode(
         payload,
@@ -57,3 +60,8 @@ def decode_access_token(
         issuer="smartged-ai"
     )
     return payload
+
+
+def get_token_version(payload: dict) -> int:
+    """Extrait la version de token du payload (0 par défaut pour compatibilité)."""
+    return payload.get("tv", 0)

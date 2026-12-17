@@ -141,26 +141,27 @@ class TestCompteService:
             self.service.deactivate_compte("nonexistent")
 
     def test_update_password_hash_success(self):
-        """Mise à jour hash mot de passe."""
+        """Mise à jour hash mot de passe avec token_version."""
         user_id = "user-123"
         new_hash = "new_hashed_password"
         mock_compte = Compte(
             id="compte-123",
             user_id=user_id,
-            password_hash="old_hash",
+            password_hash=new_hash,
             actif=True,
+            token_version=1,
         )
-        self.service.compte_dao.find_by_user_id.return_value = mock_compte
-        self.service.compte_dao.update.return_value = mock_compte
+        self.service.compte_dao.update_password_and_version.return_value = mock_compte
 
         result = self.service.update_password_hash(user_id, new_hash)
 
         assert result.password_hash == new_hash
-        self.service.compte_dao.update.assert_called_once()
+        assert result.token_version == 1
+        self.service.compte_dao.update_password_and_version.assert_called_once_with(user_id, new_hash)
 
     def test_update_password_hash_not_found(self):
         """Mise à jour hash pour compte inexistant."""
-        self.service.compte_dao.find_by_user_id.return_value = None
+        self.service.compte_dao.update_password_and_version.return_value = None
 
         with pytest.raises(CompteNotFoundError):
             self.service.update_password_hash("nonexistent", "hash")

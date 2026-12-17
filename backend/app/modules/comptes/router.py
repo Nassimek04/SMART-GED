@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from typing import Annotated
+from pydantic import BaseModel, Field, SecretStr
 
 from app.modules.auth.dependencies import get_current_user
 from app.modules.users.model import User, UserRole
@@ -19,6 +20,11 @@ router = APIRouter(
     prefix="/api/v1/comptes",
     tags=["Comptes"],
 )
+
+
+class ResetPasswordHashRequest(BaseModel):
+    """Schema pour réinitialisation du hash de mot de passe."""
+    new_password_hash: SecretStr
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
@@ -105,16 +111,19 @@ def deactivate_compte(
 @router.post(
     "/{user_id}/reset-password",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Réinitialiser le mot de passe (hash seulement)",
+    summary="Réinitialiser le hash du mot de passe",
 )
 def reset_compte_password(
     user_id: str,
-    new_password_hash: str,
+    reset_data: ResetPasswordHashRequest,
     _: User = Depends(require_admin),
 ) -> None:
-    """Met à jour le hash du mot de passe (utilisé par users/reset-password)."""
+    """Met à jour le hash du mot de passe (utilisé par users/reset-password).
+
+    Incrémente atomiquement token_version pour révoquer les anciens JWT.
+    """
     service = CompteService()
     try:
-        service.update_password_hash(user_id, new_password_hash)
+        service.update_password_hash(user_id, reset_data.new_password_hash.get_secret_value())
     except Exception as e:
         raise handle_compte_error(e)

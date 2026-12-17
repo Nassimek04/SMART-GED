@@ -1,7 +1,8 @@
 """Router pour la gestion des utilisateurs (admin only)."""
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status
 from typing import Annotated
+from pydantic import BaseModel, Field, SecretStr
 
 from app.modules.auth.dependencies import get_current_user
 from app.modules.users.model import User, UserRole
@@ -21,6 +22,19 @@ router = APIRouter(
     prefix="/api/v1/users",
     tags=["Users"],
 )
+
+
+class UserCreateWithPassword(BaseModel):
+    """Schema pour création d'utilisateur avec mot de passe dans le body."""
+    nom: str = Field(min_length=1, max_length=100)
+    prenom: str = Field(min_length=1, max_length=100)
+    email: str = Field(pattern=r"^[^@]+@[^@]+\.[^@]+$")
+    password: SecretStr = Field(min_length=12, max_length=128)
+
+
+class ResetPasswordRequest(BaseModel):
+    """Schema pour réinitialisation de mot de passe."""
+    new_password: SecretStr = Field(min_length=12, max_length=128)
 
 
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
@@ -64,19 +78,23 @@ def handle_user_error(e: Exception) -> HTTPException:
     summary="Créer un nouvel administrateur",
 )
 def create_user(
-    user_create: UserCreate,
-    password: str = Query(..., min_length=12, max_length=128, description="Mot de passe (12-128 caractères)"),
+    user_data: UserCreateWithPassword,
     _: User = Depends(require_admin),
 ) -> UserResponse:
     """Crée un administrateur avec son compte associé.
 
-    - **password** : doit contenir 12 à 128 caractères (Query param pour ne pas logger)
+    - **password** : doit contenir 12 à 128 caractères (dans le body JSON)
     - L'email est normalisé en minuscules
     - Retourne l'utilisateur créé sans le password_hash
     """
     service = UserService()
     try:
-        return service.create_admin(user_create, password)
+        user_create = UserCreate(
+            nom=user_data.nom,
+            prenom=user_data.prenom,
+            email=user_data.email,
+        )
+        return service.create_admin(user_create, user_data.password.get_secret_value())
     except Exception as e:
         raise handle_user_error(e)
 
@@ -87,8 +105,8 @@ def create_user(
     summary="Lister les utilisateurs (paginé)",
 )
 def list_users(
-    page: Annotated[int, Query(ge=1, description="Numéro de page")] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100, description="Taille de page")] = 20,
+    page: Annotated[int, Field(ge=1, description="Numéro de page")] = 1,
+    page_size: Annotated[int, Field(ge=1, le=100, description="Taille de page")] = 20,
     _: User = Depends(require_admin),
 ) -> PaginatedUsers:
     """Liste paginée des utilisateurs.
@@ -193,17 +211,16 @@ def deactivate_user(
 )
 def reset_password(
     user_id: str,
-    new_password: str = Query(..., min_length=12, max_length=128, description="Nouveau mot de passe (12-128 caractères)"),
+    reset_data: ResetPasswordRequest,
     _: User = Depends(require_admin),
 ) -> None:
     """Réinitialise le mot de passe d'un utilisateur.
 
-    - Le nouveau mot de passe doit contenir 12 à 128 caractères.
-    - Les JWT déjà émis restent valides jusqu'à expiration.
-    - Pour une révocation immédiate, implémenter une blocklist ou rotation de clé.
+    - Le nouveau mot de passe doit contenir 12 à 128 caractères (dans le body JSON).
+    - Les JWT déjà émis sont révoqués immédiatement via token_version.
     """
     service = UserService()
     try:
-        service.reset_password(user_id, new_password)
+        service.reset_password(user_id, reset_data.new_password.get_secret_value())
     except Exception as e:
         raise handle_user_error(e)

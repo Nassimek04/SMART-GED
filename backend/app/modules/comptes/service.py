@@ -65,9 +65,15 @@ class CompteService:
         return self.compte_dao.update(compte)
 
     def update_password_hash(self, user_id: str, new_password_hash: str) -> Compte:
-        """Met à jour le hash du mot de passe."""
-        compte = self.compte_dao.find_by_user_id(user_id)
-        if not compte:
+        """Met à jour le hash du mot de passe et incrémente token_version atomiquement.
+
+        Returns:
+            Compte mis à jour avec le nouveau token_version.
+
+        Raises:
+            CompteNotFoundError: Si le compte n'existe pas.
+        """
+        updated_compte = self.compte_dao.update_password_and_version(user_id, new_password_hash)
+        if updated_compte is None:
             raise CompteNotFoundError(f"Compte pour user {user_id} introuvable.")
-        compte.password_hash = new_password_hash
-        return self.compte_dao.update(compte)
+        return updated_compte
