@@ -45,3 +45,28 @@ class UserDAO:
                 "email": data["email"]
             }
         )
+
+    def list(self, skip: int = 0, limit: int = 20) -> list[User]:
+        """Liste les utilisateurs avec pagination."""
+        cursor = self.collection.find().skip(skip).limit(limit)
+        return [self._to_model(doc) for doc in cursor if doc is not None]
+
+    def count(self) -> int:
+        """Compte le nombre total d'utilisateurs."""
+        return self.collection.count_documents({})
+
+    def update(self, user: User) -> User:
+        """Met à jour un utilisateur existant."""
+        if not user.id or not ObjectId.is_valid(user.id):
+            raise ValueError("ID utilisateur invalide pour mise à jour")
+        data = user.model_dump(
+            mode="python",
+            exclude={"id"}
+        )
+        data["email"] = str(user.email).strip().lower()
+        data["role"] = user.get_role().value
+        self.collection.update_one(
+            {"_id": ObjectId(user.id)},
+            {"$set": data}
+        )
+        return user
