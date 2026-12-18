@@ -17,6 +17,7 @@ export function ProtectedRoute({
   fallback,
 }: ProtectedRouteProps) {
   const { isAuthenticated, isLoading, user } = useAuth();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -28,7 +29,7 @@ export function ProtectedRoute({
   }
 
   if (!isAuthenticated) {
-    return fallback || <Navigate to="/login" replace state={{ from: useLocation() }} />;
+    return fallback || <Navigate to="/login" replace state={{ from: location }} />;
   }
 
   if (allowedRoles && user && !allowedRoles.includes(user.role)) {
