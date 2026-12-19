@@ -255,13 +255,13 @@ export function UsersPage() {
   };
 
   // Gestion activation/désactivation
-  const handleConfirmAction = (type: 'activate' | 'deactivate', user: UserResponse) => {
-    // Protection auto-désactivation
-    if (type === 'deactivate' && user.id === user?.id) {
+  const handleConfirmAction = (type: 'activate' | 'deactivate', targetUser: UserResponse) => {
+    // Protection auto-désactivation (comparer avec l'utilisateur connecté, pas la cible)
+    if (type === 'deactivate' && targetUser.id === user?.id) {
       showToast('error', 'Vous ne pouvez pas vous désactiver vous-même');
       return;
     }
-    setConfirmAction({ type, user });
+    setConfirmAction({ type, user: targetUser });
   };
 
   const handleConfirmSubmit = async () => {

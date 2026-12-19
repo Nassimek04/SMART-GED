@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import Annotated
 from pydantic import BaseModel, Field, SecretStr
 
-from app.modules.auth.dependencies import get_current_user
-from app.modules.users.model import User, UserRole
+from app.modules.permissions.dependencies import require_permission
+from app.modules.users.model import User
 from app.modules.users.service import UserService, PaginatedUsers
 from app.modules.users.schema import UserCreate, UserUpdate, UserResponse
 from app.modules.users.exceptions import (
@@ -37,21 +37,6 @@ class ResetPasswordRequest(BaseModel):
     new_password: SecretStr = Field(min_length=12, max_length=128)
 
 
-def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    """Dépendance pour exiger un rôle administrateur.
-
-    Contrat pour le module permissions du binôme :
-    - Remplace par une dépendance `require_permission("users:write")` quand disponible.
-    - Pour l'instant, vérifie simplement UserRole.ADMIN.
-    """
-    if current_user.get_role() != UserRole.ADMIN:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Accès réservé aux administrateurs.",
-        )
-    return current_user
-
-
 def handle_user_error(e: Exception) -> HTTPException:
     """Traduit les exceptions métier en HTTP."""
     if isinstance(e, UserNotFoundError):
@@ -79,7 +64,7 @@ def handle_user_error(e: Exception) -> HTTPException:
 )
 def create_user(
     user_data: UserCreateWithPassword,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("users:write")),
 ) -> UserResponse:
     """Crée un administrateur avec son compte associé.
 
@@ -107,7 +92,7 @@ def create_user(
 def list_users(
     page: Annotated[int, Field(ge=1, description="Numéro de page")] = 1,
     page_size: Annotated[int, Field(ge=1, le=100, description="Taille de page")] = 20,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("users:read")),
 ) -> PaginatedUsers:
     """Liste paginée des utilisateurs.
 
@@ -129,7 +114,7 @@ def list_users(
 )
 def get_user(
     user_id: str,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("users:read")),
 ) -> UserResponse:
     """Récupère un utilisateur par son identifiant.
 
@@ -150,7 +135,7 @@ def get_user(
 def update_user(
     user_id: str,
     user_update: UserUpdate,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("users:write")),
 ) -> UserResponse:
     """Met à jour les informations d'un utilisateur.
 
@@ -172,7 +157,7 @@ def update_user(
 )
 def activate_user(
     user_id: str,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("users:write")),
 ) -> None:
     """Active un utilisateur (met compte.actif = True)."""
     service = UserService()
@@ -189,7 +174,7 @@ def activate_user(
 )
 def deactivate_user(
     user_id: str,
-    current_user: User = Depends(require_admin),
+    current_user: User = Depends(require_permission("users:write")),
 ) -> None:
     """Désactive un utilisateur (met compte.actif = False).
 
@@ -212,7 +197,7 @@ def deactivate_user(
 def reset_password(
     user_id: str,
     reset_data: ResetPasswordRequest,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("users:write")),
 ) -> None:
     """Réinitialise le mot de passe d'un utilisateur.
 
