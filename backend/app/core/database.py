@@ -88,6 +88,10 @@ def _ensure_indexes(database: Database) -> None:
         [("user_id", ASCENDING)],
         unique=True
     )
+    database["categories"].create_index(
+        [("nom_normalise", ASCENDING)],
+        unique=True
+    )
 
 
 def get_gridfs() -> GridFS:

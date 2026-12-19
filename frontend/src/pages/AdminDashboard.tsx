@@ -37,7 +37,27 @@ export function AdminDashboard() {
           <p className="coming-soon">Interface de gestion des utilisateurs à venir</p>
           <div className="action-buttons">
             <button className="btn btn-primary" disabled>Créer un utilisateur</button>
-            <button className="btn btn-secondary" disabled>Lister les utilisateurs</button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => navigate('/admin/users')}
+            >
+              Lister les utilisateurs
+            </button>
+          </div>
+        </section>
+
+        <section className="dashboard-section">
+          <h2>Gestion des catégories</h2>
+          <p className="coming-soon">
+            Catégories de documents et leurs champs dynamiques
+          </p>
+          <div className="action-buttons">
+            <button
+              className="btn btn-primary"
+              onClick={() => navigate('/admin/categories')}
+            >
+              Gérer les catégories
+            </button>
           </div>
         </section>
 

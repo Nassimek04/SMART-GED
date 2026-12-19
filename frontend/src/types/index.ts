@@ -70,6 +70,87 @@ export interface AuthContextType {
   token: string | null;
   isAuthenticated: boolean;
   isLoading: boolean;
+  permissions: Permission[];
+  hasPermission: (permission: Permission) => boolean;
   login: (email: string, password: string) => Promise<void>;
   logout: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// Permissions (Sprint 2)
+// ---------------------------------------------------------------------------
+
+export type Permission =
+  | 'users:read'
+  | 'users:write'
+  | 'comptes:read'
+  | 'comptes:write'
+  | 'categories:read'
+  | 'categories:write';
+
+export interface PermissionsResponse {
+  role: UserRole;
+  permissions: Permission[];
+}
+
+// ---------------------------------------------------------------------------
+// Categories (Sprint 2)
+// ---------------------------------------------------------------------------
+
+export type CategoryFieldType =
+  | 'texte'
+  | 'nombre'
+  | 'date'
+  | 'booleen'
+  | 'liste';
+
+export interface CategoryField {
+  nom: string;
+  libelle: string;
+  type: CategoryFieldType;
+  requis: boolean;
+  options: string[];
+}
+
+export interface Category {
+  id: string;
+  nom: string;
+  description: string | null;
+  couleur: string | null;
+  icone: string | null;
+  champs: CategoryField[];
+  actif: boolean;
+  date_creation: string;
+  date_modification: string;
+  created_by: string | null;
+  updated_by: string | null;
+}
+
+export interface CategoryCreateRequest {
+  nom: string;
+  description?: string;
+  couleur?: string;
+  icone?: string;
+  champs?: CategoryField[];
+}
+
+export interface CategoryUpdateRequest {
+  nom?: string;
+  description?: string | null;
+  couleur?: string | null;
+  icone?: string | null;
+  champs?: CategoryField[];
+  actif?: boolean;
+}
+
+export interface PaginatedCategories {
+  items: Category[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface ListCategoriesOptions {
+  search?: string;
+  includeInactive?: boolean;
 }

@@ -4,8 +4,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import Annotated
 from pydantic import BaseModel, Field, SecretStr
 
-from app.modules.auth.dependencies import get_current_user
-from app.modules.users.model import User, UserRole
+from app.modules.permissions.dependencies import require_permission
+from app.modules.users.model import User
 from app.modules.comptes.service import CompteService
 from app.modules.comptes.model import Compte
 from app.modules.comptes.schema import CompteResponse
@@ -27,16 +27,6 @@ class ResetPasswordHashRequest(BaseModel):
     new_password_hash: SecretStr
 
 
-def require_admin(current_user: User = Depends(get_current_user)) -> User:
-    """Dépendance pour exiger un rôle administrateur."""
-    if current_user.get_role() != UserRole.ADMIN:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Accès réservé aux administrateurs.",
-        )
-    return current_user
-
-
 def handle_compte_error(e: Exception) -> HTTPException:
     """Traduit les exceptions métier en HTTP."""
     if isinstance(e, CompteNotFoundError):
@@ -55,7 +45,7 @@ def handle_compte_error(e: Exception) -> HTTPException:
 )
 def get_compte(
     user_id: str,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("comptes:read")),
 ) -> CompteResponse:
     """Récupère les informations d'un compte (sans password_hash)."""
     service = CompteService()
@@ -81,7 +71,7 @@ def get_compte(
 )
 def activate_compte(
     user_id: str,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("comptes:write")),
 ) -> None:
     """Active un compte (met actif = True)."""
     service = CompteService()
@@ -98,7 +88,7 @@ def activate_compte(
 )
 def deactivate_compte(
     user_id: str,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("comptes:write")),
 ) -> None:
     """Désactive un compte (met actif = False)."""
     service = CompteService()
@@ -116,7 +106,7 @@ def deactivate_compte(
 def reset_compte_password(
     user_id: str,
     reset_data: ResetPasswordHashRequest,
-    _: User = Depends(require_admin),
+    _: User = Depends(require_permission("comptes:write")),
 ) -> None:
     """Met à jour le hash du mot de passe (utilisé par users/reset-password).
 

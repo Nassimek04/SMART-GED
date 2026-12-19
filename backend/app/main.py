@@ -3,6 +3,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.modules.auth.router import router as auth_router
 from app.modules.users.router import router as users_router
 from app.modules.comptes.router import router as comptes_router
+from app.modules.permissions.router import router as permissions_router
+from app.modules.categories.router import router as categories_router
 
 app = FastAPI(
     title="SmartGED AI API",
@@ -28,6 +30,8 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(comptes_router)
+app.include_router(permissions_router)
+app.include_router(categories_router)
 
 @app.get("/", tags=["System"])
 def root():

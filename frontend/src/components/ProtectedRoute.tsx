@@ -3,20 +3,23 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import type { UserRole } from '../types';
+import type { UserRole, Permission } from '../types';
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
   allowedRoles?: UserRole[];
+  /** Permission requise en plus du rôle (Sprint 2) */
+  requiredPermission?: Permission;
   fallback?: React.ReactNode;
 }
 
 export function ProtectedRoute({
   children,
   allowedRoles,
+  requiredPermission,
   fallback,
 }: ProtectedRouteProps) {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, user, hasPermission } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -33,6 +36,15 @@ export function ProtectedRoute({
   }
 
   if (allowedRoles && user && !allowedRoles.includes(user.role)) {
+    return fallback || <Navigate to="/unauthorized" replace />;
+  }
+
+  if (
+    requiredPermission &&
+    user &&
+    !(hasPermission ? hasPermission(requiredPermission) : false)
+  ) {
+    // Permission absente : refus (403 côté API, redirection côté UI)
     return fallback || <Navigate to="/unauthorized" replace />;
   }
 

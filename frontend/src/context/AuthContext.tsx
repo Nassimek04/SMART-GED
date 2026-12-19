@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
 import { apiClient } from '../api/client';
-import type { UserResponse, AuthContextType } from '../types';
+import type { UserResponse, AuthContextType, Permission } from '../types';
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
@@ -11,6 +11,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [permissions, setPermissions] = useState<Permission[]>([]);
 
   // Vérifier si un token existe en mémoire au chargement
   useEffect(() => {
@@ -19,6 +20,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // TODO: Implémenter une stratégie de persistance sécurisée (httpOnly cookie, etc.)
     setIsLoading(false);
   }, []);
+
+  // Efface la session en mémoire (logout ou erreur d'authentification)
+  const clearSession = () => {
+    setToken(null);
+    setUser(null);
+    setIsAuthenticated(false);
+    setPermissions([]);
+    apiClient.setToken(null);
+  };
 
   const login = async (email: string, password: string) => {
     setIsLoading(true);
@@ -33,11 +43,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const userData = await apiClient.getMe();
       setUser(userData);
       setIsAuthenticated(true);
+
+      // Récupérer les permissions de l'utilisateur connecté (Sprint 2).
+      // Un échec de chargement des permissions ne doit pas bloquer le login :
+      // l'utilisateur est alors simplement sans permission (hasPermission=false).
+      try {
+        const permissionsResponse = await apiClient.getMyPermissions();
+        setPermissions(permissionsResponse?.permissions ?? []);
+      } catch {
+        setPermissions([]);
+      }
     } catch (error) {
-      setToken(null);
-      setUser(null);
-      setIsAuthenticated(false);
-      apiClient.setToken(null);
+      clearSession();
       throw error;
     } finally {
       setIsLoading(false);
@@ -45,17 +62,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
-    setToken(null);
-    setUser(null);
-    setIsAuthenticated(false);
-    apiClient.setToken(null);
+    clearSession();
   };
+
+  const hasPermission = (permission: Permission): boolean =>
+    permissions.includes(permission);
 
   const value: AuthContextType = {
     user,
     token,
     isAuthenticated,
     isLoading,
+    permissions,
+    hasPermission,
     login,
     logout,
   };

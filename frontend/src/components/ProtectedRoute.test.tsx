@@ -1,5 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, MemoryRouter, Routes, Route } from 'react-router-dom';
 import { ProtectedRoute } from './ProtectedRoute';
 import { AuthProvider, useAuth, AuthContext } from '../context/AuthContext';
 import { ReactNode } from 'react';
@@ -59,31 +59,35 @@ describe('ProtectedRoute', () => {
   });
 
   test('shows loading state when isLoading is true', () => {
-    const authState = createAuthContext({
-      isLoading: true,
-      isAuthenticated: false,
-      user: null,
-    });
-
     render(
       <AuthContext.Provider value={createAuthContext({
         isLoading: true,
         isAuthenticated: false,
         user: null,
       })}>
-        <BrowserRouter>
+        <MemoryRouter initialEntries={['/test']}>
           <Routes>
+            <Route path="/login" element={<div data-testid="login">Login</div>} />
+            <Route path="/unauthorized" element={<div data-testid="unauthorized">Unauthorized</div>} />
             <Route path="/*" element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
                 <TestComponent />
               </ProtectedRoute>
             } />
           </Routes>
-        </BrowserRouter>
+        </MemoryRouter>
       </AuthContext.Provider>
     );
 
-    expect(screen.getByTestId('auth-loading').textContent).toBe('loading');
+    // Indicateur de chargement visible
+    expect(screen.getByRole('status', { name: 'Chargement en cours' })).toBeInTheDocument();
+    expect(screen.getByText("Vérification de l'authentification...")).toBeInTheDocument();
+    // Children absents pendant le chargement
+    expect(screen.queryByTestId('authenticated')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('user-role')).not.toBeInTheDocument();
+    // Pas de redirection prématurée
+    expect(screen.queryByTestId('login')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unauthorized')).not.toBeInTheDocument();
   });
 
   test('shows not authenticated when not logged in', () => {
@@ -95,6 +99,10 @@ describe('ProtectedRoute', () => {
       })}>
         <BrowserRouter>
           <Routes>
+            {/* Route /login requise : sans elle, <Navigate to="/login"> match
+                path="/*" → reboucle indéfiniment (bug préexistant qui faisait
+                planter le worker vitest, Sprint 2). */}
+            <Route path="/login" element={<TestComponent />} />
             <Route path="/*" element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
                 <TestComponent />
@@ -213,18 +221,120 @@ describe('ProtectedRoute', () => {
           date_creation: '2024-01-01T00:00:00Z',
         },
       })}>
-        <BrowserRouter>
+        <MemoryRouter initialEntries={['/test']}>
           <Routes>
+            <Route path="/login" element={<div data-testid="login">Login</div>} />
+            <Route path="/unauthorized" element={<div data-testid="unauthorized">Unauthorized</div>} />
             <Route path="/*" element={
               <ProtectedRoute allowedRoles={['ADMIN']}>
                 <TestComponent />
               </ProtectedRoute>
             } />
           </Routes>
-        </BrowserRouter>
+        </MemoryRouter>
     </AuthContext.Provider>
     );
 
-    expect(screen.getByTestId('auth-loading').textContent).toBe('loading');
+    // Indicateur de chargement visible
+    expect(screen.getByRole('status', { name: 'Chargement en cours' })).toBeInTheDocument();
+    expect(screen.getByText("Vérification de l'authentification...")).toBeInTheDocument();
+    // Children absents même pour un utilisateur authentifié
+    expect(screen.queryByTestId('authenticated')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('user-role')).not.toBeInTheDocument();
+    // Pas de redirection prématurée
+    expect(screen.queryByTestId('login')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unauthorized')).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Permission requise (Sprint 2)
+  // -------------------------------------------------------------------------
+  test('renders children when requiredPermission is granted', () => {
+    const authState = {
+      isAuthenticated: true,
+      isLoading: false,
+      user: {
+        id: 'admin-123',
+        nom: 'Admin',
+        prenom: 'Test',
+        email: 'admin@example.com',
+        role: 'ADMIN' as const,
+        date_creation: '2024-01-01T00:00:00Z',
+      },
+      permissions: ['categories:read', 'categories:write'] as const,
+      hasPermission: (permission: string) =>
+        ['categories:read', 'categories:write'].includes(permission),
+      login: vi.fn(),
+      logout: vi.fn(),
+    };
+
+    render(
+      <AuthContext.Provider value={authState}>
+        <MemoryRouter initialEntries={['/test']}>
+          <Routes>
+            <Route
+              path="/test"
+              element={
+                <ProtectedRoute
+                  allowedRoles={['ADMIN']}
+                  requiredPermission="categories:write"
+                >
+                  <TestComponent />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="/login" element={<div data-testid="login">Login</div>} />
+            <Route path="/unauthorized" element={<div data-testid="unauthorized">Unauthorized</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+
+    expect(screen.getByTestId('authenticated').textContent).toBe('yes');
+    expect(screen.getByTestId('user-role').textContent).toBe('ADMIN');
+  });
+
+  test('redirects to unauthorized when requiredPermission is missing', () => {
+    const authState = {
+      isAuthenticated: true,
+      isLoading: false,
+      user: {
+        id: 'user-123',
+        nom: 'User',
+        prenom: 'GED',
+        email: 'ged@example.com',
+        role: 'GED_USER' as const,
+        date_creation: '2024-01-01T00:00:00Z',
+      },
+      permissions: ['categories:read'] as const,
+      hasPermission: (permission: string) => permission === 'categories:read',
+      login: vi.fn(),
+      logout: vi.fn(),
+    };
+
+    render(
+      <AuthContext.Provider value={authState}>
+        <MemoryRouter initialEntries={['/test']}>
+          <Routes>
+            <Route
+              path="/test"
+              element={
+                <ProtectedRoute
+                  allowedRoles={['ADMIN', 'GED_USER']}
+                  requiredPermission="categories:write"
+                >
+                  <TestComponent />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="/login" element={<div data-testid="login">Login</div>} />
+            <Route path="/unauthorized" element={<div data-testid="unauthorized">Unauthorized</div>} />
+          </Routes>
+        </MemoryRouter>
+      </AuthContext.Provider>
+    );
+
+    expect(screen.getByTestId('unauthorized')).toBeInTheDocument();
+    expect(screen.queryByTestId('authenticated')).not.toBeInTheDocument();
   });
 });

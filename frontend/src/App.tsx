@@ -8,6 +8,7 @@ import { LoginPage } from './pages/LoginPage';
 import { AdminDashboard } from './pages/AdminDashboard';
 import { GedUserDashboard } from './pages/GedUserDashboard';
 import { UsersPage } from './pages/UsersPage';
+import { CategoriesPage } from './pages/CategoriesPage';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 function AppRoutes() {
@@ -56,6 +57,16 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['ADMIN']}>
             <UsersPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* Route gestion catégories ADMIN (Sprint 2) */}
+      <Route
+        path="/admin/categories"
+        element={
+          <ProtectedRoute allowedRoles={['ADMIN']} requiredPermission="categories:write">
+            <CategoriesPage />
           </ProtectedRoute>
         }
       />

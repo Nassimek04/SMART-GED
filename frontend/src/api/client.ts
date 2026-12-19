@@ -8,6 +8,12 @@ import type {
   UserCreateRequest,
   UserUpdateRequest,
   CompteResponse,
+  PermissionsResponse,
+  Category,
+  CategoryCreateRequest,
+  CategoryUpdateRequest,
+  PaginatedCategories,
+  ListCategoriesOptions,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
@@ -126,6 +132,57 @@ class ApiClient {
     return this.request<void>(`/comptes/${userId}/reset-password`, {
       method: 'POST',
       body: JSON.stringify({ new_password_hash: newPasswordHash }),
+    });
+  }
+
+  // Permissions (Sprint 2)
+  async getMyPermissions(): Promise<PermissionsResponse> {
+    return this.request<PermissionsResponse>('/permissions/me');
+  }
+
+  // Categories (Sprint 2)
+  async listCategories(
+    page = 1,
+    pageSize = 20,
+    options: ListCategoriesOptions = {}
+  ): Promise<PaginatedCategories> {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
+    if (options.search) {
+      params.set('search', options.search);
+    }
+    if (options.includeInactive) {
+      params.set('include_inactive', 'true');
+    }
+    return this.request<PaginatedCategories>(`/categories?${params.toString()}`);
+  }
+
+  async getCategory(categoryId: string): Promise<Category> {
+    return this.request<Category>(`/categories/${categoryId}`);
+  }
+
+  async createCategory(categoryData: CategoryCreateRequest): Promise<Category> {
+    return this.request<Category>('/categories', {
+      method: 'POST',
+      body: JSON.stringify(categoryData),
+    });
+  }
+
+  async updateCategory(
+    categoryId: string,
+    categoryData: CategoryUpdateRequest
+  ): Promise<Category> {
+    return this.request<Category>(`/categories/${categoryId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(categoryData),
+    });
+  }
+
+  async deleteCategory(categoryId: string): Promise<void> {
+    return this.request<void>(`/categories/${categoryId}`, {
+      method: 'DELETE',
     });
   }
 }
