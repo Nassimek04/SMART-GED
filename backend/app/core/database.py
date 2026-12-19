@@ -107,6 +107,17 @@ def _ensure_indexes(database: Database) -> None:
         [("document_id", ASCENDING), ("version", ASCENDING)],
         unique=True
     )
+    # Analyses (Sprint 4) : une analyse par (document, version).
+    database["document_analyses"].create_index(
+        [("document_id", ASCENDING), ("version", ASCENDING)],
+        unique=True
+    )
+    database["document_analyses"].create_index(
+        [("statut", ASCENDING)]
+    )
+    database["document_analyses"].create_index(
+        [("predicted_category_id", ASCENDING)]
+    )
 
 
 def get_gridfs() -> GridFS:

@@ -1,0 +1,82 @@
+"""DAO pour la collection ``document_analyses`` (Sprint 4).
+
+Mêmes patterns que les autres DAO : PyMongo synchrone, conversion
+ObjectId tolérante, écritures limitées à ``$set``.
+"""
+
+from typing import Any, Optional
+
+from bson import ObjectId
+from bson.errors import InvalidId
+from pymongo.database import Database
+
+from app.modules.analysis.model import ANALYSES_COLLECTION
+
+
+def _to_object_id(value: Any) -> Optional[ObjectId]:
+    """Convertit une valeur en ObjectId ; None si invalide/absent."""
+    if value is None:
+        return None
+    if isinstance(value, ObjectId):
+        return value
+    try:
+        return ObjectId(str(value))
+    except (InvalidId, TypeError):
+        return None
+
+
+class AnalysisDAO:
+    """Accès aux données des analyses de documents."""
+
+    def __init__(self, db: Database):
+        self._db = db
+
+    @property
+    def collection(self):
+        return self._db[ANALYSES_COLLECTION]
+
+    def find(
+        self, document_id: Any, version: int
+    ) -> Optional[dict[str, Any]]:
+        """Analyse d'une version précise (None si absente)."""
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return None
+        return self.collection.find_one(
+            {"document_id": oid, "version": int(version)}
+        )
+
+    def upsert(
+        self, document_id: Any, version: int, fields: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Insère ou met à jour l'analyse d'une version.
+
+        Le filtre ``document_id`` + ``version`` correspond à l'index
+        unique : la relance met à jour l'enregistrement existant au lieu
+        de créer un doublon.
+        """
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return None
+        self.collection.update_one(
+            {"document_id": oid, "version": int(version)},
+            {"$set": fields},
+            upsert=True,
+        )
+        return self.collection.find_one(
+            {"document_id": oid, "version": int(version)}
+        )
+
+    def count(
+        self, document_id: Any = None, version: Optional[int] = None
+    ) -> int:
+        """Nombre d'analyses (filtrable) — sert aux contrôles d'unicité."""
+        query: dict[str, Any] = {}
+        oid = _to_object_id(document_id)
+        if document_id is not None:
+            if oid is None:
+                return 0
+            query["document_id"] = oid
+        if version is not None:
+            query["version"] = int(version)
+        return self.collection.count_documents(query)

@@ -24,6 +24,10 @@ vi.mock('../api/client', () => ({
     login: vi.fn(),
     getMe: vi.fn(),
     setToken: vi.fn(),
+    runDocumentAnalysis: vi.fn(),
+    getDocumentAnalysis: vi.fn(),
+    getDocumentVersionAnalysis: vi.fn(),
+    applyDocumentAnalysisSuggestion: vi.fn(),
   },
   ApiError: class extends Error {
     constructor(public status: number, public message: string) {
@@ -114,6 +118,79 @@ function makePaginated(items: unknown[]) {
     page: 1,
     page_size: 20,
   };
+}
+
+function makeAnalysis(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'ana-1',
+    document_id: 'doc-1',
+    version: 1,
+    file_id: 'fs-1',
+    filename: 'facture.pdf',
+    content_type: 'application/pdf',
+    statut: 'completed',
+    extraction_method: 'pdf_text',
+    ocr_used: false,
+    ocr_language: null,
+    texte_extrait:
+      ('Facture N° FAC-2024-007 du 15/03/2024. Fournisseur : Atlas ' +
+        'Services. Montant total TTC : 12 500,00 MAD. TVA 20 %. ').repeat(
+        10
+      ),
+    texte_tronque: false,
+    text_length: 690,
+    langue_detectee: 'fr',
+    predicted_category_id: 'cat-1',
+    predicted_category_name: 'Facture',
+    classification_confidence: 0.8261,
+    classification_candidates: [
+      {
+        category_id: 'cat-1',
+        category_name: 'Facture',
+        score: 19,
+        confidence: 0.8261,
+        matched_terms: ['facture', 'montant'],
+      },
+    ],
+    resume:
+      'Facture N° FAC-2024-007 du 15/03/2024. Montant total TTC : ' +
+      '12 500,00 MAD.',
+    mots_cles: ['facture', 'fournisseur', 'montant'],
+    entites: {
+      dates: ['2024-03-15'],
+      montants: ['12 500,00 MAD'],
+      emails: ['facture@atlas.ma'],
+      telephones: ['+212 612 345 678'],
+      numeros: ['FAC-2024-007'],
+      pourcentages: ['20%'],
+    },
+    suggested_metadata: { numero: 'FAC-2024-007', montant: 12500 },
+    error_code: null,
+    error_message: null,
+    analyzed_by: 'ged-001',
+    date_creation: '2024-01-02T00:00:00Z',
+    date_modification: '2024-01-02T00:00:00Z',
+    date_analyse: '2024-01-02T00:00:00Z',
+    ...overrides,
+  };
+}
+
+const EMPTY_ENTITES = {
+  dates: [],
+  montants: [],
+  emails: [],
+  telephones: [],
+  numeros: [],
+  pourcentages: [],
+};
+
+/** Attend l'affichage de la liste puis ouvre la modale détail. */
+async function openDocumentDetail() {
+  await waitFor(() => {
+    expect(screen.getByText('Facture fournisseur')).toBeInTheDocument();
+  });
+  await userEventInstance.click(screen.getByTitle('Ouvrir'));
+  return screen.getByRole('dialog', { name: /facture fournisseur/i });
 }
 
 function makeCategory(overrides: Record<string, unknown> = {}) {
@@ -572,6 +649,317 @@ describe('DocumentsPage', () => {
     ).not.toBeInTheDocument();
     expect(
       within(dialog).queryByRole('button', { name: /^supprimer$/i })
+    ).not.toBeInTheDocument();
+  });
+
+  // -----------------------------------------------------------------------
+  // Analyse (Sprint 4)
+  // -----------------------------------------------------------------------
+
+  test('should show the non-analyzed state with an Analyser button', async () => {
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(new ApiError(404, 'Analyse introuvable.'));
+
+    renderPage();
+
+    // Le panneau d'analyse n'existe pas tant que le détail n'est pas ouvert.
+    expect(
+      screen.queryByRole('region', { name: /analyse du document/i })
+    ).not.toBeInTheDocument();
+
+    const dialog = await openDocumentDetail();
+
+    await waitFor(() => {
+      expect(
+        within(dialog).getByText(/pas encore été analysé/i)
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(dialog).getByRole('button', { name: /^analyser$/i })
+    ).toBeInTheDocument();
+    // Un 404 d'analyse est une simple absence : aucun toast d'erreur.
+    expect(screen.queryByText('Analyse introuvable.')).not.toBeInTheDocument();
+  });
+
+  test('should run an analysis and display category, confidence and result', async () => {
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(new ApiError(404, 'Analyse introuvable.'));
+    (
+      apiClient.runDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(makeAnalysis());
+
+    renderPage();
+    const dialog = await openDocumentDetail();
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('button', { name: /^analyser$/i })
+      ).toBeInTheDocument();
+    });
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^analyser$/i })
+    );
+
+    await waitFor(() => {
+      expect(apiClient.runDocumentAnalysis).toHaveBeenCalledWith('doc-1');
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByText('Terminée')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Analyse terminée')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('Catégorie suggérée :')
+    ).toBeInTheDocument();
+    expect(within(dialog).getAllByText(/83\s*%/).length).toBeGreaterThanOrEqual(
+      1
+    );
+    expect(
+      within(dialog).getByText(/termes : facture, montant/)
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: /relancer l'analyse/i })
+    ).toBeInTheDocument();
+  });
+
+  test('should display summary, keywords, entities and suggested metadata', async () => {
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(makeAnalysis());
+
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Résumé')).toBeInTheDocument();
+    });
+    expect(
+      within(dialog).getByText(
+        'Facture N° FAC-2024-007 du 15/03/2024. Montant total TTC : 12 500,00 MAD.'
+      )
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('facture')).toBeInTheDocument();
+    expect(within(dialog).getByText('Entités détectées')).toBeInTheDocument();
+    expect(within(dialog).getByText('2024-03-15')).toBeInTheDocument();
+    expect(within(dialog).getByText('12 500,00 MAD')).toBeInTheDocument();
+    expect(
+      within(dialog).getAllByText('FAC-2024-007').length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      within(dialog).getByText('Métadonnées suggérées')
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('12500')).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: /voir plus/i })
+    ).toBeInTheDocument();
+  });
+
+  test('should show an honest OCR unavailable message', async () => {
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(new ApiError(404, 'Analyse introuvable.'));
+    (
+      apiClient.runDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(
+      makeAnalysis({
+        statut: 'failed',
+        extraction_method: 'ocr_unavailable',
+        error_code: 'ocr_unavailable',
+        error_message:
+          "OCR indisponible : le moteur Tesseract n'est pas installé sur le serveur.",
+        predicted_category_id: null,
+        predicted_category_name: null,
+        classification_confidence: 0,
+        classification_candidates: [],
+        resume: null,
+        mots_cles: [],
+        suggested_metadata: {},
+        texte_extrait: null,
+        entites: EMPTY_ENTITES,
+      })
+    );
+
+    renderPage();
+    const dialog = await openDocumentDetail();
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('button', { name: /^analyser$/i })
+      ).toBeInTheDocument();
+    });
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^analyser$/i })
+    );
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Échec')).toBeInTheDocument();
+    });
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      /OCR indisponible/
+    );
+    expect(
+      screen.getAllByText(/OCR indisponible/).length
+    ).toBeGreaterThanOrEqual(1);
+    // Pas de suggestion applicable : le bouton d'application est absent.
+    expect(
+      within(dialog).queryByRole('button', {
+        name: /appliquer la suggestion/i,
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  test('should surface analysis API errors via toast and panel', async () => {
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(new ApiError(404, 'Analyse introuvable.'));
+    (
+      apiClient.runDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(
+      new ApiError(409, 'Une analyse est déjà en cours pour cette version.')
+    );
+
+    renderPage();
+    const dialog = await openDocumentDetail();
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('button', { name: /^analyser$/i })
+      ).toBeInTheDocument();
+    });
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^analyser$/i })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(
+          'Une analyse est déjà en cours pour cette version.'
+        ).length
+      ).toBeGreaterThanOrEqual(1);
+    });
+    expect(
+      within(dialog).getByRole('alert')
+    ).toHaveTextContent(
+      'Une analyse est déjà en cours pour cette version.'
+    );
+    expect(apiClient.runDocumentAnalysis).toHaveBeenCalledWith('doc-1');
+  });
+
+  test('should apply the suggestion and reload the document', async () => {
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(makeAnalysis());
+    (
+      apiClient.applyDocumentAnalysisSuggestion as ReturnType<typeof vi.fn>
+    ).mockResolvedValue({
+      document: makeDocument({ category_id: 'cat-1' }),
+      analysis: makeAnalysis(),
+    });
+
+    renderPage();
+    const dialog = await openDocumentDetail();
+    await waitFor(() => {
+      expect(
+        within(dialog).getByRole('button', {
+          name: /appliquer la suggestion/i,
+        })
+      ).toBeInTheDocument();
+    });
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', {
+        name: /appliquer la suggestion/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(
+        apiClient.applyDocumentAnalysisSuggestion
+      ).toHaveBeenCalledWith('doc-1');
+    });
+    expect(screen.getByText('Suggestion appliquée')).toBeInTheDocument();
+    // Le document est rechargé après l'application (le détail initial
+    // provient de la liste : ce rechargement est le 1er appel getDocument).
+    await waitFor(() => {
+      expect(apiClient.getDocument).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  test('should hide analysis action buttons without write permission', async () => {
+    const auth = createAuthContext(
+      ['documents:read'],
+      permission => permission === 'documents:read'
+    );
+    mockList([makeDocument()]);
+    (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeDocument()
+    );
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockResolvedValue(makeAnalysis());
+
+    renderPage(auth);
+    const dialog = await openDocumentDetail();
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Résumé')).toBeInTheDocument();
+    });
+    // Résultats visibles en lecture...
+    expect(
+      within(dialog).getByText('Catégorie suggérée :')
+    ).toBeInTheDocument();
+    // ... mais aucune action d'écriture.
+    expect(
+      within(dialog).queryByRole('button', { name: /relancer l'analyse/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', {
+        name: /appliquer la suggestion/i,
+      })
+    ).not.toBeInTheDocument();
+
+    // Sans analyse : pas de bouton « Analyser » non plus.
+    (
+      apiClient.getDocumentAnalysis as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(new ApiError(404, 'Analyse introuvable.'));
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^fermer$/i })
+    );
+    await userEventInstance.click(screen.getByTitle('Ouvrir'));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('dialog', { name: /facture fournisseur/i })
+      ).toBeInTheDocument();
+    });
+    expect(
+      within(
+        screen.getByRole('dialog', { name: /facture fournisseur/i })
+      ).queryByRole('button', { name: /^analyser$/i })
     ).not.toBeInTheDocument();
   });
 });

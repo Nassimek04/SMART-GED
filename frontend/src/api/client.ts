@@ -19,6 +19,9 @@ import type {
   DocumentUpdateRequest,
   ListDocumentsOptions,
   DocumentVersion,
+  DocumentAnalysis,
+  ApplySuggestionRequest,
+  ApplySuggestionResponse,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
@@ -344,6 +347,57 @@ class ApiClient {
     return this.downloadFile(
       `/documents/${documentId}/versions/${version}/download`,
       fallbackName
+    );
+  }
+
+  // Analyse (Sprint 4)
+
+  /** Lance ou relance l'analyse (OCR + NLP) de la version courante. */
+  async runDocumentAnalysis(
+    documentId: string,
+    version?: number
+  ): Promise<DocumentAnalysis> {
+    return this.request<DocumentAnalysis>(
+      `/documents/${documentId}/analysis`,
+      {
+        method: 'POST',
+        body: JSON.stringify(
+          version !== undefined ? { version } : {}
+        ),
+      }
+    );
+  }
+
+  /** Analyse de la version courante ; 404 si le document n'a pas d'analyse. */
+  async getDocumentAnalysis(
+    documentId: string
+  ): Promise<DocumentAnalysis> {
+    return this.request<DocumentAnalysis>(
+      `/documents/${documentId}/analysis`
+    );
+  }
+
+  /** Analyse d'une version précise ; 404 si absente. */
+  async getDocumentVersionAnalysis(
+    documentId: string,
+    version: number
+  ): Promise<DocumentAnalysis> {
+    return this.request<DocumentAnalysis>(
+      `/documents/${documentId}/versions/${version}/analysis`
+    );
+  }
+
+  /** Applique la suggestion d'analyse (catégorie et/ou métadonnées). */
+  async applyDocumentAnalysisSuggestion(
+    documentId: string,
+    options: ApplySuggestionRequest = {}
+  ): Promise<ApplySuggestionResponse> {
+    return this.request<ApplySuggestionResponse>(
+      `/documents/${documentId}/analysis/apply-suggestion`,
+      {
+        method: 'POST',
+        body: JSON.stringify(options),
+      }
     );
   }
 }
