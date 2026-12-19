@@ -3,7 +3,7 @@ from pathlib import Path
 from threading import Lock
 
 from gridfs import GridFS
-from pymongo import ASCENDING, MongoClient
+from pymongo import ASCENDING, DESCENDING, MongoClient
 from pymongo.database import Database
 from pymongo.errors import PyMongoError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -90,6 +90,21 @@ def _ensure_indexes(database: Database) -> None:
     )
     database["categories"].create_index(
         [("nom_normalise", ASCENDING)],
+        unique=True
+    )
+    # Documents (Sprint 3)
+    database["documents"].create_index(
+        [("owner_id", ASCENDING), ("date_creation", DESCENDING)]
+    )
+    database["documents"].create_index(
+        [("category_id", ASCENDING)]
+    )
+    database["documents"].create_index(
+        [("statut", ASCENDING)]
+    )
+    # Unique par document : sert aussi à l'historique (tri inverse).
+    database["document_versions"].create_index(
+        [("document_id", ASCENDING), ("version", ASCENDING)],
         unique=True
     )
 

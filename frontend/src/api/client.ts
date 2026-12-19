@@ -14,6 +14,11 @@ import type {
   CategoryUpdateRequest,
   PaginatedCategories,
   ListCategoriesOptions,
+  GedDocument,
+  PaginatedDocuments,
+  DocumentUpdateRequest,
+  ListDocumentsOptions,
+  DocumentVersion,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
@@ -185,6 +190,177 @@ class ApiClient {
       method: 'DELETE',
     });
   }
+
+  // Documents (Sprint 3)
+
+  /**
+   * Multipart sans Content-Type forcé : le navigateur génère lui-même
+   * la boundary (sinon la validation côté serveur échoue).
+   */
+  private async requestMultipart<T>(
+    endpoint: string,
+    formData: FormData,
+    method: 'POST' = 'POST'
+  ): Promise<T> {
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      method,
+      headers,
+      body: formData,
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const message = errorData.detail || `Erreur HTTP ${response.status}`;
+      throw new ApiError(response.status, message);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+    return response.json();
+  }
+
+  /** Télécharge un fichier en Blob puis déclenche le téléchargement. */
+  private async downloadFile(
+    endpoint: string,
+    fallbackName: string
+  ): Promise<void> {
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, { headers });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const message = errorData.detail || `Erreur HTTP ${response.status}`;
+      throw new ApiError(response.status, message);
+    }
+
+    const blob = await response.blob();
+    const filename =
+      extractFilename(response.headers.get('Content-Disposition')) ||
+      fallbackName;
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  async listDocuments(
+    page = 1,
+    pageSize = 20,
+    options: ListDocumentsOptions = {}
+  ): Promise<PaginatedDocuments> {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
+    if (options.search) params.set('search', options.search);
+    if (options.category_id) params.set('category_id', options.category_id);
+    if (options.owner_id) params.set('owner_id', options.owner_id);
+    if (options.include_deleted) params.set('include_deleted', 'true');
+    return this.request<PaginatedDocuments>(`/documents?${params.toString()}`);
+  }
+
+  async getDocument(documentId: string): Promise<GedDocument> {
+    return this.request<GedDocument>(`/documents/${documentId}`);
+  }
+
+  async uploadDocument(formData: FormData): Promise<GedDocument> {
+    return this.requestMultipart<GedDocument>('/documents/upload', formData);
+  }
+
+  async updateDocument(
+    documentId: string,
+    data: DocumentUpdateRequest
+  ): Promise<GedDocument> {
+    return this.request<GedDocument>(`/documents/${documentId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async deleteDocument(documentId: string): Promise<void> {
+    return this.request<void>(`/documents/${documentId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async listDocumentVersions(
+    documentId: string
+  ): Promise<DocumentVersion[]> {
+    return this.request<DocumentVersion[]>(
+      `/documents/${documentId}/versions`
+    );
+  }
+
+  async uploadDocumentVersion(
+    documentId: string,
+    formData: FormData
+  ): Promise<DocumentVersion> {
+    return this.requestMultipart<DocumentVersion>(
+      `/documents/${documentId}/versions`,
+      formData
+    );
+  }
+
+  async restoreDocumentVersion(
+    documentId: string,
+    version: number
+  ): Promise<DocumentVersion> {
+    return this.request<DocumentVersion>(
+      `/documents/${documentId}/restore/${version}`,
+      { method: 'POST' }
+    );
+  }
+
+  async downloadDocument(
+    documentId: string,
+    fallbackName = 'document'
+  ): Promise<void> {
+    return this.downloadFile(
+      `/documents/${documentId}/download`,
+      fallbackName
+    );
+  }
+
+  async downloadDocumentVersion(
+    documentId: string,
+    version: number,
+    fallbackName = 'document'
+  ): Promise<void> {
+    return this.downloadFile(
+      `/documents/${documentId}/versions/${version}/download`,
+      fallbackName
+    );
+  }
+}
+
+/** Extrait le nom de fichier d'un en-tête Content-Disposition. */
+function extractFilename(header: string | null): string | null {
+  if (!header) return null;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8) {
+    try {
+      return decodeURIComponent(utf8[1]);
+    } catch {
+      return utf8[1];
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1] : null;
 }
 
 export class ApiError extends Error {

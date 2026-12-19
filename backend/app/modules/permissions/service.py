@@ -9,7 +9,14 @@ from app.modules.users.model import User, UserRole
 # Matrice des permissions par rôle (statique, pas de collection MongoDB).
 _ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
     UserRole.ADMIN: frozenset(Permission),
-    UserRole.GED_USER: frozenset({Permission.CATEGORIES_READ}),
+    UserRole.GED_USER: frozenset(
+        {
+            Permission.CATEGORIES_READ,
+            Permission.DOCUMENTS_READ,
+            Permission.DOCUMENTS_WRITE,
+            Permission.DOCUMENTS_DELETE,
+        }
+    ),
 }
 
 

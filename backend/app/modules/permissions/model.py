@@ -15,3 +15,6 @@ class Permission(str, Enum):
     COMPTES_WRITE = "comptes:write"
     CATEGORIES_READ = "categories:read"
     CATEGORIES_WRITE = "categories:write"
+    DOCUMENTS_READ = "documents:read"
+    DOCUMENTS_WRITE = "documents:write"
+    DOCUMENTS_DELETE = "documents:delete"

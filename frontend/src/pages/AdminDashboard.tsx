@@ -62,6 +62,21 @@ export function AdminDashboard() {
         </section>
 
         <section className="dashboard-section">
+          <h2>Gestion des documents</h2>
+          <p className="coming-soon">
+            Documents de la GED : upload, versions et téléchargements
+          </p>
+          <div className="action-buttons">
+            <button
+              className="btn btn-primary"
+              onClick={() => navigate('/admin/documents')}
+            >
+              Gérer les documents
+            </button>
+          </div>
+        </section>
+
+        <section className="dashboard-section">
           <h2>Gestion des comptes</h2>
           <p className="coming-soon">Interface de gestion des comptes à venir</p>
           <div className="action-buttons">

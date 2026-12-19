@@ -86,7 +86,10 @@ export type Permission =
   | 'comptes:read'
   | 'comptes:write'
   | 'categories:read'
-  | 'categories:write';
+  | 'categories:write'
+  | 'documents:read'
+  | 'documents:write'
+  | 'documents:delete';
 
 export interface PermissionsResponse {
   role: UserRole;
@@ -153,4 +156,62 @@ export interface PaginatedCategories {
 export interface ListCategoriesOptions {
   search?: string;
   includeInactive?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Documents (Sprint 3)
+// ---------------------------------------------------------------------------
+
+export interface DocumentVersion {
+  id: string;
+  document_id: string;
+  version: number;
+  file_id: string;
+  filename: string;
+  content_type: string;
+  size: number;
+  sha256: string;
+  commentaire: string | null;
+  uploaded_by: string | null;
+  date_creation: string;
+}
+
+/** Nom choisi pour éviter la collision avec le type DOM `Document`. */
+export interface GedDocument {
+  id: string;
+  titre: string;
+  description: string | null;
+  category_id: string | null;
+  owner_id: string | null;
+  metadata: Record<string, unknown>;
+  statut: 'actif' | 'supprime';
+  current_version: number;
+  date_creation: string;
+  date_modification: string;
+  created_by: string | null;
+  updated_by: string | null;
+  deleted_at: string | null;
+  deleted_by: string | null;
+  current_file: DocumentVersion | null;
+}
+
+export interface PaginatedDocuments {
+  items: GedDocument[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface DocumentUpdateRequest {
+  titre?: string;
+  description?: string;
+  category_id?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface ListDocumentsOptions {
+  search?: string;
+  category_id?: string;
+  owner_id?: string;
+  include_deleted?: boolean;
 }
