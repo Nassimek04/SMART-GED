@@ -1,0 +1,105 @@
+from functools import lru_cache
+from pathlib import Path
+from threading import Lock
+
+from gridfs import GridFS
+from pymongo import ASCENDING, MongoClient
+from pymongo.database import Database
+from pymongo.errors import PyMongoError
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEFAULT_MONGODB_URL = "mongodb://localhost:27017"
+DEFAULT_DATABASE_NAME = "smart_ged"
+SERVER_SELECTION_TIMEOUT_MS = 2000
+
+_client: MongoClient | None = None
+_client_lock = Lock()
+
+
+class DatabaseSettings(BaseSettings):
+    MONGODB_URL: str = DEFAULT_MONGODB_URL
+    DATABASE_NAME: str = DEFAULT_DATABASE_NAME
+
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[2] / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore"
+    )
+
+
+def _get_settings() -> DatabaseSettings:
+    return DatabaseSettings()
+
+
+def _get_client() -> MongoClient:
+    """Retourne le client MongoDB en cache (créé au premier appel)."""
+    global _client
+    with _client_lock:
+        if _client is None:
+            settings = _get_settings()
+            _client = MongoClient(
+                settings.MONGODB_URL,
+                serverSelectionTimeoutMS=SERVER_SELECTION_TIMEOUT_MS
+            )
+        return _client
+
+
+@lru_cache
+def get_database() -> Database:
+    """
+    Retourne l'instance de la base de données MongoDB.
+
+    Ping le serveur avec un timeout court, vérifie les index uniques
+    (users.email, comptes.user_id) puis retourne la base configurée.
+    """
+    settings = _get_settings()
+    client = _get_client()
+
+    try:
+        client.admin.command("ping")
+    except PyMongoError as exc:
+        raise RuntimeError(
+            f"MongoDB n'est pas joignable : {exc}. "
+            "Vérifiez que MongoDB est démarré (mongod ou conteneur "
+            "'smart-ged-mongo') et que la variable MONGODB_URL dans "
+            "backend/.env est correcte."
+        ) from exc
+
+    database = client[settings.DATABASE_NAME]
+    try:
+        _ensure_indexes(database)
+    except PyMongoError as exc:
+        raise RuntimeError(
+            "Impossible de créer les index uniques "
+            f"(users.email, comptes.user_id) sur {settings.DATABASE_NAME} : "
+            f"{exc}. Vérifiez l'absence de doublons d'email ou de user_id "
+            "dans MongoDB."
+        ) from exc
+    return database
+
+
+def _ensure_indexes(database: Database) -> None:
+    """Crée les index uniques (create_index est idempotent côté serveur)."""
+    database["users"].create_index(
+        [("email", ASCENDING)],
+        unique=True
+    )
+    database["comptes"].create_index(
+        [("user_id", ASCENDING)],
+        unique=True
+    )
+
+
+def get_gridfs() -> GridFS:
+    """Retourne une instance GridFS sur la base configurée."""
+    return GridFS(get_database())
+
+
+def close_database() -> None:
+    """Ferme proprement le client MongoDB et vide le cache."""
+    global _client
+    with _client_lock:
+        if _client is not None:
+            _client.close()
+            _client = None
+    get_database.cache_clear()

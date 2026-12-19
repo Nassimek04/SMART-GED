@@ -1,0 +1,143 @@
+/** Client API centralisé pour communiquer avec le backend FastAPI */
+
+import type {
+  LoginRequest,
+  LoginResponse,
+  UserResponse,
+  PaginatedUsers,
+  UserCreateRequest,
+  UserUpdateRequest,
+  CompteResponse,
+} from '../types';
+
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
+
+class ApiClient {
+  private token: string | null = null;
+
+  setToken(token: string | null) {
+    this.token = token;
+  }
+
+  private async request<T>(
+    endpoint: string,
+    options: RequestInit = {}
+  ): Promise<T> {
+    const headers: HeadersInit = {
+      'Content-Type': 'application/json',
+      ...options.headers,
+    };
+
+    if (this.token) {
+      (headers as Record<string, string>)['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      ...options,
+      headers,
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const message = errorData.detail || `Erreur HTTP ${response.status}`;
+      throw new ApiError(response.status, message);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    return response.json();
+  }
+
+  // Auth
+  async login(credentials: LoginRequest): Promise<LoginResponse> {
+    const response = await this.request<LoginResponse>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(credentials),
+    });
+    return response;
+  }
+
+  async getMe(): Promise<UserResponse> {
+    return this.request<UserResponse>('/auth/me');
+  }
+
+  // Users
+  async createUser(userData: UserCreateRequest): Promise<UserResponse> {
+    return this.request<UserResponse>('/users', {
+      method: 'POST',
+      body: JSON.stringify(userData),
+    });
+  }
+
+  async listUsers(page = 1, pageSize = 20): Promise<PaginatedUsers> {
+    return this.request<PaginatedUsers>(`/users?page=${page}&page_size=${pageSize}`);
+  }
+
+  async getUser(userId: string): Promise<UserResponse> {
+    return this.request<UserResponse>(`/users/${userId}`);
+  }
+
+  async updateUser(userId: string, userData: UserUpdateRequest): Promise<UserResponse> {
+    return this.request<UserResponse>(`/users/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(userData),
+    });
+  }
+
+  async activateUser(userId: string): Promise<void> {
+    return this.request<void>(`/users/${userId}/activate`, {
+      method: 'PATCH',
+    });
+  }
+
+  async deactivateUser(userId: string): Promise<void> {
+    return this.request<void>(`/users/${userId}/deactivate`, {
+      method: 'PATCH',
+    });
+  }
+
+  async resetUserPassword(userId: string, newPassword: string): Promise<void> {
+    return this.request<void>(`/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ new_password: newPassword }),
+    });
+  }
+
+  // Comptes
+  async getCompte(userId: string): Promise<CompteResponse> {
+    return this.request<CompteResponse>(`/comptes/${userId}`);
+  }
+
+  async activateCompte(userId: string): Promise<void> {
+    return this.request<void>(`/comptes/${userId}/activate`, {
+      method: 'PATCH',
+    });
+  }
+
+  async deactivateCompte(userId: string): Promise<void> {
+    return this.request<void>(`/comptes/${userId}/deactivate`, {
+      method: 'PATCH',
+    });
+  }
+
+  async resetComptePassword(userId: string, newPasswordHash: string): Promise<void> {
+    return this.request<void>(`/comptes/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ new_password_hash: newPasswordHash }),
+    });
+  }
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public message: string
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+export const apiClient = new ApiClient();
