@@ -9,6 +9,7 @@ import { AdminDashboard } from './pages/AdminDashboard';
 import { GedUserDashboard } from './pages/GedUserDashboard';
 import { UsersPage } from './pages/UsersPage';
 import { CategoriesPage } from './pages/CategoriesPage';
+import { DocumentsPage } from './pages/DocumentsPage';
 import { ProtectedRoute } from './components/ProtectedRoute';
 
 function AppRoutes() {
@@ -67,6 +68,26 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['ADMIN']} requiredPermission="categories:write">
             <CategoriesPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* Route gestion documents ADMIN (Sprint 3) */}
+      <Route
+        path="/admin/documents"
+        element={
+          <ProtectedRoute allowedRoles={['ADMIN']} requiredPermission="documents:read">
+            <DocumentsPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* Route documents GED_USER (Sprint 3) */}
+      <Route
+        path="/documents"
+        element={
+          <ProtectedRoute allowedRoles={['GED_USER']} requiredPermission="documents:read">
+            <DocumentsPage />
           </ProtectedRoute>
         }
       />

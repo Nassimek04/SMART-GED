@@ -1,0 +1,41 @@
+"""Exceptions métier du module documents."""
+
+
+class DocumentError(Exception):
+    """Base des exceptions métier du module documents."""
+
+
+class DocumentNotFoundError(DocumentError):
+    """Document introuvable, supprimé ou non autorisé (404)."""
+
+
+class DocumentVersionNotFoundError(DocumentError):
+    """Version de document introuvable (404)."""
+
+
+class FileTooLargeError(DocumentError):
+    """Fichier dépassant la taille maximale (413)."""
+
+
+class UnsupportedFileTypeError(DocumentError):
+    """Extension ou type MIME non autorisé (415)."""
+
+
+class InvalidFileError(DocumentError):
+    """Fichier vide ou nom de fichier dangereux (422)."""
+
+
+class MetadataValidationError(DocumentError):
+    """Metadata invalide pour la catégorie associée (422)."""
+
+
+class DocumentValidationError(DocumentError):
+    """Champ de document invalide : titre, description... (422)."""
+
+
+class VersionConflictError(DocumentError):
+    """Conflit de version (409) malgré l'index unique."""
+
+
+class GridFSOperationError(DocumentError):
+    """Échec d'écriture/lecture GridFS (503)."""

@@ -22,7 +22,17 @@ ALL_PERMISSION_VALUES = {
     "comptes:write",
     "categories:read",
     "categories:write",
+    "documents:read",
+    "documents:write",
+    "documents:delete",
 }
+
+GED_USER_PERMISSION_VALUES = [
+    "categories:read",
+    "documents:delete",
+    "documents:read",
+    "documents:write",
+]
 
 
 def make_admin() -> Admin:
@@ -48,16 +58,16 @@ class TestPermissionMatrix:
         perms = get_permissions_for_role(UserRole.ADMIN)
         assert {p.value for p in perms} == ALL_PERMISSION_VALUES
 
-    def test_ged_user_has_only_categories_read(self):
+    def test_ged_user_has_read_write_delete_for_documents(self):
         perms = get_permissions_for_role(UserRole.GED_USER)
-        assert [p.value for p in perms] == ["categories:read"]
+        assert [p.value for p in perms] == GED_USER_PERMISSION_VALUES
 
     def test_permissions_are_sorted(self):
         perms = get_permissions_for_role(UserRole.ADMIN)
         values = [p.value for p in perms]
         assert values == sorted(values)
 
-    def test_no_document_ocr_or_nlp_permissions(self):
+    def test_no_ocr_nlp_or_audit_permissions(self):
         for role in UserRole:
             for perm in get_permissions_for_role(role):
                 assert perm.value in ALL_PERMISSION_VALUES
@@ -70,14 +80,15 @@ class TestHasPermission:
             assert has_permission(admin, value) is True
             assert has_permission(admin, Permission(value)) is True
 
-    def test_ged_user_has_only_categories_read(self):
+    def test_ged_user_has_documents_and_categories_read(self):
         ged = make_ged_user()
-        assert has_permission(ged, "categories:read") is True
-        for value in ALL_PERMISSION_VALUES - {"categories:read"}:
+        for value in GED_USER_PERMISSION_VALUES:
+            assert has_permission(ged, value) is True
+        for value in ALL_PERMISSION_VALUES - set(GED_USER_PERMISSION_VALUES):
             assert has_permission(ged, value) is False
 
     def test_unknown_permission_is_denied(self):
-        assert has_permission(make_admin(), "documents:read") is False
+        assert has_permission(make_admin(), "ocr:read") is False
 
 
 class TestRequirePermission:
@@ -127,7 +138,7 @@ class TestPermissionsMeEndpoint:
         assert response.status_code == status.HTTP_200_OK
         data = response.json()
         assert data["role"] == "GED_USER"
-        assert data["permissions"] == ["categories:read"]
+        assert data["permissions"] == GED_USER_PERMISSION_VALUES
 
     def test_unauthenticated_returns_401(self):
         from app.modules.auth.dependencies import (
