@@ -1,8 +1,10 @@
-import { render, screen, waitFor, vi } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
+import { vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { UsersPage } from './UsersPage';
 import { AuthProvider, useAuth, AuthContext } from '../context/AuthContext';
+import { ToastProvider } from '../components/Toast';
 import { apiClient } from '../api/client';
 
 // Mock the API client
@@ -14,6 +16,7 @@ vi.mock('../api/client', () => ({
     activateUser: vi.fn(),
     deactivateUser: vi.fn(),
     resetUserPassword: vi.fn(),
+    getCompte: vi.fn(),
     login: vi.fn(),
     getMe: vi.fn(),
     setToken: vi.fn(),
@@ -71,21 +74,23 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
     // Wait for loading and then data
     await waitFor(() => {
-      const loadingElement = screen.getByText('Chargement...');
-      const userRow = screen.getByText('Test User');
-      expect(userRow).toBeInTheDocument();
-      expect(loadingElement).not.toBeInTheDocument();
+      expect(screen.getByText('user@example.com')).toBeInTheDocument();
     });
+    // L'état de chargement a disparu et la pagination s'affiche
+    expect(screen.queryByText('Chargement...')).not.toBeInTheDocument();
+    expect(screen.getByText(/Affichage de/)).toBeInTheDocument();
   });
 
   test('should create a new user', async () => {
@@ -101,11 +106,13 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
@@ -113,10 +120,10 @@ describe('UsersPage', () => {
     const createButton = screen.getByRole('button', { name: /nouvel utilisateur/i });
     await userEventInstance.click(createButton);
 
-    const nomInput = screen.getByLabelText(/nom/i);
+    const nomInput = screen.getByLabelText(/^nom \*$/i);
     const prenomInput = screen.getByLabelText(/prénom/i);
     const emailInput = screen.getByLabelText(/email/i);
-    const passwordInput = screen.getByLabelText(/mot de passe/i);
+    const passwordInput = screen.getByLabelText(/^mot de passe \*$/i);
     const confirmPasswordInput = screen.getByLabelText(/confirmation mot de passe/i);
 
     await userEvent.type(nomInput, 'Test');
@@ -146,24 +153,25 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
     // Open edit modal for first user
     await waitFor(() => {
-      const editButton = screen.getByRole('button', { name: /modifier/i });
-      expect(editButton).toBeInTheDocument();
+      expect(screen.getByTitle('Modifier')).toBeInTheDocument();
     });
 
-    const firstEditButton = screen.getByRole('button', { name: /modifier/i });
+    const firstEditButton = screen.getByTitle('Modifier');
     await userEventInstance.click(firstEditButton);
 
-    const editNomInput = screen.getByLabelText(/nom/);
+    const editNomInput = screen.getByLabelText(/^nom$/i);
     await userEvent.type(editNomInput, 'Modified');
 
     const submitButton = screen.getByRole('button', { name: /enregistrer/i });
@@ -180,22 +188,27 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
     // Wait for users to load
     await waitFor(() => {
-      const activateButton = screen.getByRole('button', { name: /activer/i });
-      expect(activateButton).toBeInTheDocument();
+      expect(screen.getByTitle('Activer')).toBeInTheDocument();
     });
 
-    const firstActivateButton = screen.getByRole('button', { name: /activer/i });
+    const firstActivateButton = screen.getByTitle('Activer');
     await userEventInstance.click(firstActivateButton);
+
+    // Confirmer dans la modale de confirmation
+    const confirmButton = screen.getByRole('button', { name: /^activer$/i });
+    await userEventInstance.click(confirmButton);
 
     await waitFor(() => {
       expect(apiClient.activateUser).toHaveBeenCalled();
@@ -205,25 +218,38 @@ describe('UsersPage', () => {
   test('should deactivate a user', async () => {
     // Mock deactivateUser response
     apiClient.deactivateUser.mockResolvedValue(undefined);
+    // Compte actif : la ligne affiche le bouton "Désactiver"
+    (apiClient.getCompte as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: 'compte-1',
+      user_id: 'user-1',
+      actif: true,
+      date_creation: '2024-01-01T00:00:00Z',
+      derniere_connexion: null,
+    });
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
     // Wait for users to load
     await waitFor(() => {
-      const deactivateButton = screen.getByRole('button', { name: /désactiver/i });
-      expect(deactivateButton).toBeInTheDocument();
+      expect(screen.getByTitle('Désactiver')).toBeInTheDocument();
     });
 
-    const firstDeactivateButton = screen.getByRole('button', { name: /désactiver/i });
+    const firstDeactivateButton = screen.getByTitle('Désactiver');
     await userEventInstance.click(firstDeactivateButton);
+
+    // Confirmer dans la modale de confirmation
+    const confirmButton = screen.getByRole('button', { name: /^désactiver$/i });
+    await userEventInstance.click(confirmButton);
 
     await waitFor(() => {
       expect(apiClient.deactivateUser).toHaveBeenCalled();
@@ -236,21 +262,22 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
     // Wait for users to load
     await waitFor(() => {
-      const resetButton = screen.getByRole('button', { name: /réinitialiser mot de passe/i });
-      expect(resetButton).toBeInTheDocument();
+      expect(screen.getByTitle('Réinitialiser mot de passe')).toBeInTheDocument();
     });
 
-    const firstResetButton = screen.getByRole('button', { name: /réinitialiser mot de passe/i });
+    const firstResetButton = screen.getByTitle('Réinitialiser mot de passe');
     await userEventInstance.click(firstResetButton);
 
     const resetNewPassword = screen.getByLabelText(/nouveau mot de passe/i);
@@ -268,13 +295,13 @@ describe('UsersPage', () => {
   });
 
   test('should handle pagination page changes', async () => {
-    // Mock listUsers for page 1 and page 2
+    // Mock listUsers for page 1 and page 2 (total > page_size pour 2 pages)
     apiClient.listUsers
       .mockResolvedValueOnce({
         items: [
           { id: 'user-1', nom: 'User1', prenom: 'First', email: 'user1@example.com', role: 'GED_USER', date_creation: '2024-01-01T00:00:00Z' },
         ],
-        total: 5,
+        total: 25,
         page: 1,
         page_size: 20,
       })
@@ -282,18 +309,20 @@ describe('UsersPage', () => {
         items: [
           { id: 'user-2', nom: 'User2', prenom: 'Second', email: 'user2@example.com', role: 'GED_USER', date_creation: '2024-01-01T00:00:00Z' },
         ],
-        total: 5,
+        total: 25,
         page: 2,
         page_size: 20,
       });
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
@@ -321,11 +350,13 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
@@ -343,15 +374,17 @@ describe('UsersPage', () => {
 
     render(
       <AuthContext.Provider value={createAuthContext()}>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/users" element={<UsersPage />} />
-          </Routes>
-        </BrowserRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={['/users']}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
       </AuthContext.Provider>
     );
 
-    const emptyState = screen.getByText('Aucun utilisateur trouvé');
+    const emptyState = await screen.findByText('Aucun utilisateur trouvé');
     expect(emptyState).toBeInTheDocument();
   });
 });
