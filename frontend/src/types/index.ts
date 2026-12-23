@@ -185,6 +185,7 @@ export interface GedDocument {
   owner_id: string | null;
   metadata: Record<string, unknown>;
   statut: 'actif' | 'supprime';
+  statut_verification?: string | null;
   current_version: number;
   date_creation: string;
   date_modification: string;
@@ -207,6 +208,43 @@ export interface DocumentUpdateRequest {
   description?: string;
   category_id?: string;
   metadata?: Record<string, unknown>;
+}
+
+export type VerificationStatus =
+  | 'non_verifie' | 'en_cours' | 'incomplet' | 'complet' | 'corrige';
+
+export interface VerificationResult {
+  document_id: string;
+  verifie: boolean;
+  statut: string;
+  statut_verification: VerificationStatus | string | null;
+  category_id: string | null;
+  category_nom: string | null;
+  champs_obligatoires: string[];
+  champs_ok: string[];
+  champs_manquants: string[];
+  champs_invalides: string[];
+  erreurs: string[];
+  completeness_percent: number;
+  metadata: Record<string, unknown>;
+}
+export type VerificationStatusResponse = VerificationResult;
+
+export interface CorrectFieldRequest {
+  field_name: string;
+  value: unknown;
+}
+
+export interface CorrectionResponse {
+  success: boolean;
+  changed: boolean;
+  document_id: string;
+  field: string;
+  value: unknown;
+  previous_value: unknown;
+  message: string;
+  statut_verification: string | null;
+  verification: VerificationResult | null;
 }
 
 export interface ListDocumentsOptions {

@@ -21,6 +21,7 @@ from pymongo.errors import DuplicateKeyError
 from app.modules.categories.exceptions import CategoryNotFoundError
 from app.modules.documents.exceptions import (
     DocumentNotFoundError,
+    DocumentVerificationError,
     DocumentValidationError,
     DocumentVersionNotFoundError,
     FileTooLargeError,
@@ -31,10 +32,14 @@ from app.modules.documents.exceptions import (
     VersionConflictError,
 )
 from app.modules.documents.schema import (
+    CorrectFieldRequest,
+    CorrectionResponse,
     DocumentResponse,
     DocumentUpdate,
     DocumentVersionResponse,
     PaginatedDocuments,
+    VerificationResultResponse,
+    VerificationStatusResponse,
 )
 from app.modules.documents.service import DocumentService, FileDownload
 from app.modules.permissions.dependencies import require_permission
@@ -76,6 +81,7 @@ def handle_document_error(e: Exception) -> HTTPException:
             InvalidFileError,
             MetadataValidationError,
             DocumentValidationError,
+            DocumentVerificationError,
         ),
     ):
         return HTTPException(
@@ -334,6 +340,35 @@ def update_document(
             viewer_id=current_user.id,
             is_admin=_is_admin(current_user),
         )
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+# ---------------------------------------------------------------------------
+# Vérification et correction des metadata (Member 1)
+# Ne déclenche jamais la validation définitive (rôle Member 2).
+# ---------------------------------------------------------------------------
+
+@router.post("/{document_id}/verify", response_model=VerificationResultResponse, summary="Vérifier la complétude des metadata")
+def verify_document(document_id: str, current_user: User = Depends(require_permission("documents:read"))):
+    try:
+        return DocumentService().verify_document_metadata(document_id, viewer_id=current_user.id, is_admin=_is_admin(current_user))
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+@router.patch("/{document_id}/correct", response_model=CorrectionResponse, summary="Corriger un champ de metadata")
+def correct_document_field(document_id: str, body: CorrectFieldRequest, current_user: User = Depends(require_permission("documents:write"))):
+    try:
+        return DocumentService().corriger_champ_obligatoire(document_id, field_name=body.field_name, value=body.value, corrected_by=current_user.id, viewer_id=current_user.id, is_admin=_is_admin(current_user))
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+@router.get("/{document_id}/verification-status", response_model=VerificationStatusResponse, summary="Statut de vérification")
+def verification_status(document_id: str, current_user: User = Depends(require_permission("documents:read"))):
+    try:
+        return DocumentService().get_verification_status(document_id, viewer_id=current_user.id, is_admin=_is_admin(current_user))
     except Exception as e:
         raise handle_document_error(e)
 

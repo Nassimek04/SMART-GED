@@ -111,6 +111,14 @@ def title_from_filename(filename: str) -> str:
     return stem or filename
 
 
+# Statuts de vérification documentaire (indépendants du cycle de vie).
+STATUT_NON_VERIFI = "non_verifie"
+STATUT_EN_COURS = "en_cours"
+STATUT_INCOMPLET = "incomplet"
+STATUT_COMPLET = "complet"
+STATUT_CORRIGE = "corrige"
+
+
 @dataclass
 class Document:
     """Document persisté (collection ``documents``)."""
@@ -125,6 +133,7 @@ class Document:
     current_version: int
     date_creation: datetime
     date_modification: datetime
+    statut_verification: Optional[str] = None
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
     deleted_at: Optional[datetime] = None
@@ -143,6 +152,7 @@ class Document:
             owner_id=doc.get("owner_id"),
             metadata=dict(doc.get("metadata") or {}),
             statut=doc.get("statut", STATUT_ACTIF),
+            statut_verification=doc.get("statut_verification"),
             current_version=int(doc.get("current_version", 1)),
             date_creation=doc.get("date_creation"),
             date_modification=doc.get("date_modification"),

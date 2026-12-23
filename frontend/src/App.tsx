@@ -1,7 +1,7 @@
 /** Application principale avec routing et gestion d'authentification */
 
 import { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './components/Toast';
 import { LoginPage } from './pages/LoginPage';
@@ -15,20 +15,21 @@ import { ProtectedRoute } from './components/ProtectedRoute';
 function AppRoutes() {
   const { isAuthenticated, user, isLoading } = useAuth();
   const location = useLocation();
+  const navigate = useNavigate();
 
-  // Gestion de la redirection après login
+  // Gestion de la redirection après login : navigation SPA (ne pas recharger
+  // la page, le token n'est conservé qu'en mémoire dans AuthContext).
   useEffect(() => {
     if (isAuthenticated && user && (location.pathname === '/login' || location.pathname === '/')) {
-      // Rediriger selon le rôle
       if (user.role === 'ADMIN') {
-        window.location.href = '/admin';
+        navigate('/admin', { replace: true });
       } else if (user.role === 'GED_USER') {
-        window.location.href = '/documents';
+        navigate('/documents', { replace: true });
       }
     }
-  }, [isAuthenticated, user, location.pathname]);
+  }, [isAuthenticated, user, location.pathname, navigate]);
 
-  if (isLoading) {
+  if (isLoading && location.pathname !== '/login') {
     return (
       <div className="loading-screen" role="status" aria-label="Chargement de l'application">
         <div className="spinner"></div>

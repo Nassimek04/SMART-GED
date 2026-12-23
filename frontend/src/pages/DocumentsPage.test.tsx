@@ -20,6 +20,9 @@ vi.mock('../api/client', () => ({
     downloadDocument: vi.fn(),
     downloadDocumentVersion: vi.fn(),
     listCategories: vi.fn(),
+    verifyDocument: vi.fn().mockResolvedValue({ document_id: 'doc-1', verifie: true, statut: 'actif', statut_verification: 'complet', category_id: null, category_nom: null, champs_obligatoires: [], champs_ok: [], champs_manquants: [], champs_invalides: [], erreurs: [], completeness_percent: 100, metadata: {} }),
+    correctDocumentField: vi.fn(),
+    getVerificationStatus: vi.fn().mockResolvedValue({ document_id: 'doc-1', verifie: false, statut: 'actif', statut_verification: 'non_verifie', category_id: null, category_nom: null, champs_obligatoires: [], champs_ok: [], champs_manquants: [], champs_invalides: [], erreurs: [], completeness_percent: 100, metadata: {} }),
     getMyPermissions: vi.fn(),
     login: vi.fn(),
     getMe: vi.fn(),
@@ -295,7 +298,7 @@ describe('DocumentsPage', () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText('Aucun document trouvé')).toBeInTheDocument();
+      expect(screen.getByText(/Aucun document trouvé/)).toBeInTheDocument();
     });
   });
 

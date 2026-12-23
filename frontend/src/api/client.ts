@@ -19,6 +19,10 @@ import type {
   DocumentUpdateRequest,
   ListDocumentsOptions,
   DocumentVersion,
+  VerificationResult,
+  VerificationStatusResponse,
+  CorrectFieldRequest,
+  CorrectionResponse,
   DocumentAnalysis,
   ApplySuggestionRequest,
   ApplySuggestionResponse,
@@ -337,6 +341,21 @@ class ApiClient {
       `/documents/${documentId}/download`,
       fallbackName
     );
+  }
+
+  async verifyDocument(documentId: string): Promise<VerificationResult> {
+    return this.request<VerificationResult>(`/documents/${documentId}/verify`, { method: 'POST' });
+  }
+
+  async correctDocumentField(documentId: string, data: CorrectFieldRequest): Promise<CorrectionResponse> {
+    return this.request<CorrectionResponse>(`/documents/${documentId}/correct`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  async getVerificationStatus(documentId: string): Promise<VerificationStatusResponse> {
+    return this.request<VerificationStatusResponse>(`/documents/${documentId}/verification-status`);
   }
 
   async downloadDocumentVersion(

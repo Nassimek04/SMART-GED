@@ -11,6 +11,10 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import { apiClient, ApiError } from '../api/client';
+import { VerificationPanel } from '../components/VerificationPanel';
+import { Icon } from '../components/Icon';
+import { Modal } from '../components/Modal';
+import { WorkspaceHeader } from '../components/WorkspaceHeader';
 import type {
   AnalysisStatus,
   Category,
@@ -21,6 +25,9 @@ import type {
 } from '../types';
 
 const PAGE_SIZE = 20;
+const DOCUMENT_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.txt', '.docx', '.xlsx', '.pptx'];
+const MAX_FILE_SIZE = 20 * 1024 * 1024;
+const FILE_HINT = 'PDF, PNG, JPG, JPEG, TXT, DOCX, XLSX ou PPTX · 20 Mo maximum';
 
 type DetailState = { doc: GedDocument; tab: 'info' | 'history' } | null;
 
@@ -63,11 +70,38 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback;
 }
 
+function fileValidationError(file: File | null) {
+  if (!file) return 'Veuillez sélectionner un fichier.';
+  if (file.size > MAX_FILE_SIZE) return 'Le fichier ne doit pas dépasser 20 Mo.';
+  if (!DOCUMENT_EXTENSIONS.some(extension => file.name.toLowerCase().endsWith(extension))) {
+    return 'Le format du fichier n’est pas pris en charge.';
+  }
+  return null;
+}
+
 function formatDate(value: string | null): string {
   if (!value) return '—';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString('fr-FR');
+}
+
+const VERIFICATION_LABELS: Record<string, string> = {
+  complet: 'Complet',
+  corrige: 'À corriger',
+  incomplet: 'Incomplet',
+  en_cours: 'En cours',
+  non_verifie: 'Non vérifié',
+};
+
+function verificationLabel(statut: string | null | undefined): string {
+  return (statut && VERIFICATION_LABELS[statut]) || 'Non vérifié';
+}
+
+function verificationBadgeClass(statut: string | null | undefined): string {
+  if (statut === 'complet') return 'active';
+  if (statut === 'corrige' || statut === 'incomplet') return 'warning';
+  return statut === 'en_cours' ? 'pending' : 'neutral';
 }
 
 function formatSize(size: number | null | undefined): string {
@@ -306,8 +340,9 @@ export function DocumentsPage() {
     event.preventDefault();
     setUploadError(null);
 
-    if (!uploadForm.file) {
-      setUploadError('Veuillez sélectionner un fichier.');
+    const fileError = fileValidationError(uploadForm.file);
+    if (fileError || !uploadForm.file) {
+      setUploadError(fileError);
       return;
     }
 
@@ -627,8 +662,9 @@ export function DocumentsPage() {
     if (!detail) return;
     setVersionError(null);
 
-    if (!versionForm.file) {
-      setVersionError('Veuillez sélectionner un fichier.');
+    const fileError = fileValidationError(versionForm.file);
+    if (fileError || !versionForm.file) {
+      setVersionError(fileError);
       return;
     }
 
@@ -801,23 +837,25 @@ export function DocumentsPage() {
   // -----------------------------------------------------------------------
   return (
     <div className="documents-page">
-      <header className="dashboard-header">
-        <div className="header-content">
-          <h1>Documents</h1>
-        </div>
-      </header>
-
+      <WorkspaceHeader />
       <main className="dashboard-content">
+        <div className="page-header">
+          <h1>Documents</h1>
+          <p>{isAdmin ? 'Tous les documents de l’espace' : 'Vos documents'}</p>
+        </div>
         <div className="documents-toolbar">
           <form className="search-form" onSubmit={handleSearchSubmit} role="search">
             <label htmlFor="document-search">Rechercher</label>
-            <input
-              id="document-search"
-              type="search"
-              value={searchInput}
-              onChange={event => setSearchInput(event.target.value)}
-              placeholder="Titre ou nom de fichier..."
-            />
+            <div className="search-input">
+              <Icon name="search" />
+              <input
+                id="document-search"
+                type="search"
+                value={searchInput}
+                onChange={event => setSearchInput(event.target.value)}
+                placeholder="Titre ou nom de fichier..."
+              />
+            </div>
             <button type="submit" className="btn btn-secondary">
               Rechercher
             </button>
@@ -843,8 +881,8 @@ export function DocumentsPage() {
           </div>
 
           {canWrite && (
-            <button className="btn btn-primary" onClick={openUpload}>
-              Uploader un document
+            <button className="btn btn-primary toolbar-action" onClick={openUpload}>
+              <Icon name="upload" /> Uploader un document
             </button>
           )}
         </div>
@@ -859,13 +897,18 @@ export function DocumentsPage() {
         )}
 
         {loading ? (
-          <p className="loading-state" role="status">
-            Chargement...
-          </p>
+          <>
+            <p className="loading-state" role="status">
+              <span className="spinner-small" aria-hidden="true" /> Chargement...
+            </p>
+            <div className="skeleton-rows" aria-hidden="true">
+              {[0, 1, 2].map(i => <div key={i} className="skeleton-row" />)}
+            </div>
+          </>
         ) : !error ? (
           <>
-            <div className="table-container">
-              <table className="documents-table" role="grid">
+            <div className="table-container" role="region" aria-label="Liste des documents" tabIndex={0}>
+              <table className="documents-table">
                 <thead>
                   <tr>
                     <th scope="col">Titre</th>
@@ -874,25 +917,47 @@ export function DocumentsPage() {
                     <th scope="col">Type</th>
                     <th scope="col">Taille</th>
                     <th scope="col">Modification</th>
+                    <th scope="col">Vérification</th>
                     <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {documents.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="empty-state">
-                        Aucun document trouvé
+                      <td colSpan={8} className="empty-state">
+                        <div className="empty-content">
+                          <span className="tile-icon"><Icon name="file" /></span>
+                          <strong>Aucun document trouvé</strong>
+                          {canWrite && <button type="button" className="btn btn-primary btn-sm" onClick={openUpload}>
+                            <Icon name="upload" /> Uploader un document
+                          </button>}
+                        </div>
                       </td>
                     </tr>
                   ) : (
                     documents.map(doc => (
                       <tr key={doc.id}>
-                        <td>{doc.titre}</td>
+                        <th scope="row">
+                          <div className="record-cell">
+                            <span className="file-mark"><Icon name="file" /></span>
+                            <span className="record-label">
+                              <button type="button" className="record-title" onClick={() => openDetail(doc)}>
+                                {doc.titre}
+                              </button>
+                              {doc.current_file && <small>{doc.current_file.filename}</small>}
+                            </span>
+                          </div>
+                        </th>
                         <td>{categoryLabel(doc.category_id)}</td>
-                        <td>v{doc.current_version}</td>
-                        <td>{doc.current_file?.content_type ?? '—'}</td>
-                        <td>{formatSize(doc.current_file?.size)}</td>
-                        <td>{formatDate(doc.date_modification)}</td>
+                        <td><span className="version-tag">v{doc.current_version}</span></td>
+                        <td><span className="mime-type">{doc.current_file?.content_type ?? '—'}</span></td>
+                        <td className="numeric-cell">{formatSize(doc.current_file?.size)}</td>
+                        <td className="date-cell"><time dateTime={doc.date_modification}>{formatDate(doc.date_modification)}</time></td>
+                        <td>
+                          <span className={`status-badge ${verificationBadgeClass(doc.statut_verification)}`}>
+                            {verificationLabel(doc.statut_verification)}
+                          </span>
+                        </td>
                         <td className="actions-cell">
                           <div className="action-buttons">
                             <button
@@ -900,7 +965,7 @@ export function DocumentsPage() {
                               onClick={() => openDetail(doc)}
                               title="Ouvrir"
                             >
-                              Ouvrir
+                              Ouvrir <Icon name="arrow" />
                             </button>
                           </div>
                         </td>
@@ -938,197 +1003,180 @@ export function DocumentsPage() {
       {/* Modale upload                                                      */}
       {/* ----------------------------------------------------------------- */}
       {uploadOpen && (
-        <div
-          className="modal-overlay"
-          onClick={closeUpload}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="upload-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="upload-modal-title">Uploader un document</h2>
+        <Modal onClose={closeUpload} title="Uploader un document">
+          <form onSubmit={handleUploadSubmit}>
+            {uploadError && (
+              <div className="form-error" role="alert">
+                {uploadError}
+              </div>
+            )}
 
-            <form onSubmit={handleUploadSubmit}>
-              {uploadError && (
-                <div className="form-error" role="alert">
-                  {uploadError}
-                </div>
-              )}
+            <div className="form-group">
+              <label htmlFor="doc-file">Fichier *</label>
+              <input
+                id="doc-file"
+                type="file"
+                  accept={DOCUMENT_EXTENSIONS.join(',')}
+                  aria-describedby="doc-file-hint"
+                onChange={event =>
+                  setUploadForm(prev => ({
+                    ...prev,
+                    file: event.target.files?.[0] ?? null,
+                  }))
+                }
+                />
+                <p className="form-hint" id="doc-file-hint">{FILE_HINT}</p>
+            </div>
 
-              <div className="form-group">
-                <label htmlFor="doc-file">Fichier *</label>
-                <input
-                  id="doc-file"
-                  type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.txt,.docx,.xlsx,.pptx"
-                  onChange={event =>
+            <div className="form-group">
+              <label htmlFor="doc-titre">Titre</label>
+              <input
+                id="doc-titre"
+                type="text"
+                value={uploadForm.titre}
+                onChange={event =>
+                  setUploadForm(prev => ({
+                    ...prev,
+                    titre: event.target.value,
+                  }))
+                }
+                placeholder="Nom du fichier par défaut"
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="doc-description">Description</label>
+              <textarea
+                id="doc-description"
+                rows={2}
+                value={uploadForm.description}
+                onChange={event =>
+                  setUploadForm(prev => ({
+                    ...prev,
+                    description: event.target.value,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="doc-category">Catégorie</label>
+              <select
+                id="doc-category"
+                value={uploadForm.category_id}
+                onChange={event =>
+                  handleUploadCategoryChange(event.target.value)
+                }
+              >
+                <option value="">— Sans catégorie —</option>
+                {categories.map(category => (
+                  <option key={category.id} value={category.id}>
+                    {category.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {uploadCategory && uploadCategory.champs.length > 0 && (
+              <fieldset className="metadata-editor">
+                <legend>Informations de la catégorie</legend>
+                {renderMetadataInputs(
+                  uploadCategory.champs,
+                  uploadForm.meta,
+                  (nom, value) =>
                     setUploadForm(prev => ({
                       ...prev,
-                      file: event.target.files?.[0] ?? null,
-                    }))
-                  }
-                />
-              </div>
+                      meta: { ...prev.meta, [nom]: value },
+                    })),
+                  'upload-meta'
+                )}
+              </fieldset>
+            )}
 
-              <div className="form-group">
-                <label htmlFor="doc-titre">Titre</label>
-                <input
-                  id="doc-titre"
-                  type="text"
-                  value={uploadForm.titre}
-                  onChange={event =>
-                    setUploadForm(prev => ({
-                      ...prev,
-                      titre: event.target.value,
-                    }))
-                  }
-                  placeholder="Nom du fichier par défaut"
-                />
-              </div>
+            <div className="form-group">
+              <label htmlFor="doc-commentaire">Commentaire de version</label>
+              <input
+                id="doc-commentaire"
+                type="text"
+                value={uploadForm.commentaire}
+                onChange={event =>
+                  setUploadForm(prev => ({
+                    ...prev,
+                    commentaire: event.target.value,
+                  }))
+                }
+              />
+            </div>
 
-              <div className="form-group">
-                <label htmlFor="doc-description">Description</label>
-                <textarea
-                  id="doc-description"
-                  rows={2}
-                  value={uploadForm.description}
-                  onChange={event =>
-                    setUploadForm(prev => ({
-                      ...prev,
-                      description: event.target.value,
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="doc-category">Catégorie</label>
-                <select
-                  id="doc-category"
-                  value={uploadForm.category_id}
-                  onChange={event =>
-                    handleUploadCategoryChange(event.target.value)
-                  }
-                >
-                  <option value="">— Sans catégorie —</option>
-                  {categories.map(category => (
-                    <option key={category.id} value={category.id}>
-                      {category.nom}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {uploadCategory && uploadCategory.champs.length > 0 && (
-                <fieldset className="metadata-editor">
-                  <legend>Informations de la catégorie</legend>
-                  {renderMetadataInputs(
-                    uploadCategory.champs,
-                    uploadForm.meta,
-                    (nom, value) =>
-                      setUploadForm(prev => ({
-                        ...prev,
-                        meta: { ...prev.meta, [nom]: value },
-                      })),
-                    'upload-meta'
-                  )}
-                </fieldset>
-              )}
-
-              <div className="form-group">
-                <label htmlFor="doc-commentaire">Commentaire de version</label>
-                <input
-                  id="doc-commentaire"
-                  type="text"
-                  value={uploadForm.commentaire}
-                  onChange={event =>
-                    setUploadForm(prev => ({
-                      ...prev,
-                      commentaire: event.target.value,
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={closeUpload}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={submitting}
-                >
-                  Uploader
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={closeUpload}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting}
+              >
+                {submitting ? <><span className="spinner-small" aria-hidden="true" /> Upload en cours…</> : 'Uploader'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* ----------------------------------------------------------------- */}
       {/* Modale détail                                                      */}
       {/* ----------------------------------------------------------------- */}
       {detail && (
-        <div
-          className="modal-overlay"
-          onClick={closeDetail}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="detail-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="detail-modal-title">{detail.doc.titre}</h2>
+        <Modal onClose={closeDetail} title={detail.doc.titre} wide view={detail.tab}>
+          {detail.tab === 'info' ? (
+            <>
+              <dl className="document-metadata">
+                <dt>Description</dt>
+                <dd>{detail.doc.description || '—'}</dd>
+                <dt>Catégorie</dt>
+                <dd>{categoryLabel(detail.doc.category_id)}</dd>
+                {isAdmin && (
+                  <>
+                    <dt>Propriétaire</dt>
+                    <dd>{detail.doc.owner_id || '—'}</dd>
+                  </>
+                )}
+                <dt>Version courante</dt>
+                <dd>v{detail.doc.current_version}</dd>
+                <dt>Fichier</dt>
+                <dd>{detail.doc.current_file?.filename ?? '—'}</dd>
+                <dt>Type</dt>
+                <dd>
+                  {detail.doc.current_file?.content_type ?? '—'}
+                </dd>
+                <dt>Taille</dt>
+                <dd>{formatSize(detail.doc.current_file?.size)}</dd>
+                <dt>Créé le</dt>
+                <dd>{formatDate(detail.doc.date_creation)}</dd>
+                <dt>Modifié le</dt>
+                <dd>{formatDate(detail.doc.date_modification)}</dd>
+                <dt>Métadonnées</dt>
+                <dd>
+                  {Object.keys(detail.doc.metadata).length === 0
+                    ? '—'
+                    : Object.entries(detail.doc.metadata)
+                        .map(([key, value]) => `${key} : ${String(value)}`)
+                        .join(' | ')}
+                </dd>
+              </dl>
 
-            {detail.tab === 'info' ? (
-              <>
-                <dl className="document-metadata">
-                  <dt>Description</dt>
-                  <dd>{detail.doc.description || '—'}</dd>
-                  <dt>Catégorie</dt>
-                  <dd>{categoryLabel(detail.doc.category_id)}</dd>
-                  {isAdmin && (
-                    <>
-                      <dt>Propriétaire</dt>
-                      <dd>{detail.doc.owner_id || '—'}</dd>
-                    </>
-                  )}
-                  <dt>Version courante</dt>
-                  <dd>v{detail.doc.current_version}</dd>
-                  <dt>Fichier</dt>
-                  <dd>{detail.doc.current_file?.filename ?? '—'}</dd>
-                  <dt>Type</dt>
-                  <dd>
-                    {detail.doc.current_file?.content_type ?? '—'}
-                  </dd>
-                  <dt>Taille</dt>
-                  <dd>{formatSize(detail.doc.current_file?.size)}</dd>
-                  <dt>Créé le</dt>
-                  <dd>{formatDate(detail.doc.date_creation)}</dd>
-                  <dt>Modifié le</dt>
-                  <dd>{formatDate(detail.doc.date_modification)}</dd>
-                  <dt>Metadata</dt>
-                  <dd>
-                    {Object.keys(detail.doc.metadata).length === 0
-                      ? '—'
-                      : Object.entries(detail.doc.metadata)
-                          .map(([key, value]) => `${key} : ${String(value)}`)
-                          .join(' | ')}
-                  </dd>
-                </dl>
+              <VerificationPanel
+                key={`${detail.doc.id}-${JSON.stringify(detail.doc.metadata)}-${detail.doc.statut_verification ?? ''}`}
+                document={detail.doc}
+                category={detail.doc.category_id ? selectedCategory(detail.doc.category_id) ?? null : null}
+                canWrite={canWrite}
+                onRefreshed={async () => { await refreshDetail(detail.doc.id); await loadDocuments(); }}
+              />
 
                 {/* ------------------------------------------------------ */}
                 {/* Analyse (Sprint 4)                                      */}
@@ -1361,387 +1409,344 @@ export function DocumentsPage() {
                   )}
                 </section>
 
-                <div className="action-buttons">
-                  {canRead && detail.doc.current_file && (
+              <div className="action-buttons document-actions">
+                {canRead && detail.doc.current_file && (
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => handleDownload(detail.doc)}
+                  >
+                    Télécharger
+                  </button>
+                )}
+                {canWrite && (
+                  <>
                     <button
                       className="btn btn-secondary"
-                      onClick={() => handleDownload(detail.doc)}
+                      onClick={() => openEdit(detail.doc)}
                     >
-                      Télécharger
+                      Modifier
                     </button>
-                  )}
-                  {canWrite && (
-                    <>
-                      <button
-                        className="btn btn-secondary"
-                        onClick={() => openEdit(detail.doc)}
-                      >
-                        Modifier
-                      </button>
-                      <button
-                        className="btn btn-secondary"
-                        onClick={openVersion}
-                      >
-                        Nouvelle version
-                      </button>
-                      <button className="btn btn-secondary" onClick={showHistory}>
-                        Historique
-                      </button>
-                    </>
-                  )}
-                  {canRead && !canWrite && (
+                    <button
+                      className="btn btn-secondary"
+                      onClick={openVersion}
+                    >
+                      Nouvelle version
+                    </button>
                     <button className="btn btn-secondary" onClick={showHistory}>
                       Historique
                     </button>
-                  )}
-                  {canDelete && (
-                    <button
-                      className="btn btn-warning"
-                      onClick={() => openDelete(detail.doc)}
-                    >
-                      Supprimer
-                    </button>
-                  )}
-                </div>
-
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={closeDetail}
-                  >
-                    Fermer
+                  </>
+                )}
+                {canRead && !canWrite && (
+                  <button className="btn btn-secondary" onClick={showHistory}>
+                    Historique
                   </button>
-                </div>
-              </>
-            ) : (
-              <>
-                {versionsLoading ? (
-                  <p className="loading-state" role="status">
-                    Chargement...
-                  </p>
-                ) : versions.length === 0 ? (
-                  <p className="empty-state">Aucune version</p>
-                ) : (
-                  <div className="table-container">
-                    <table
-                      className="versions-table"
-                      role="grid"
-                      aria-label="Historique des versions"
-                    >
-                      <thead>
-                        <tr>
-                          <th scope="col">Version</th>
-                          <th scope="col">Fichier</th>
-                          <th scope="col">Taille</th>
-                          <th scope="col">Date</th>
-                          <th scope="col">Commentaire</th>
-                          <th scope="col">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {versions.map(version => (
-                          <tr key={version.id}>
-                            <td>v{version.version}</td>
-                            <td>{version.filename}</td>
-                            <td>{formatSize(version.size)}</td>
-                            <td>{formatDate(version.date_creation)}</td>
-                            <td>{version.commentaire || '—'}</td>
-                            <td className="actions-cell">
-                              <div className="action-buttons">
+                )}
+                {canDelete && (
+                  <button
+                    className="btn btn-warning"
+                    onClick={() => openDelete(detail.doc)}
+                  >
+                    Supprimer
+                  </button>
+                )}
+              </div>
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closeDetail}
+                >
+                  Fermer
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              {versionsLoading ? (
+                <p className="loading-state" role="status">
+                  Chargement...
+                </p>
+              ) : versions.length === 0 ? (
+                <p className="empty-state">Aucune version</p>
+              ) : (
+                <div className="table-container" tabIndex={0} role="region" aria-label="Tableau des versions">
+                  <table
+                    className="versions-table"
+                    role="grid"
+                    aria-label="Historique des versions"
+                  >
+                    <thead>
+                      <tr>
+                        <th scope="col">Version</th>
+                        <th scope="col">Fichier</th>
+                        <th scope="col">Taille</th>
+                        <th scope="col">Date</th>
+                        <th scope="col">Commentaire</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {versions.map(version => (
+                        <tr key={version.id}>
+                          <td>v{version.version}</td>
+                          <td>{version.filename}</td>
+                          <td>{formatSize(version.size)}</td>
+                          <td>{formatDate(version.date_creation)}</td>
+                          <td>{version.commentaire || '—'}</td>
+                          <td className="actions-cell">
+                            <div className="action-buttons">
+                              <button
+                                className="btn btn-sm btn-secondary"
+                                onClick={() =>
+                                  handleDownloadVersion(
+                                    detail.doc,
+                                    version
+                                  )
+                                }
+                              >
+                                Télécharger
+                              </button>
+                              {canWrite && (
                                 <button
-                                  className="btn btn-sm btn-secondary"
+                                  className="btn btn-sm btn-warning"
                                   onClick={() =>
-                                    handleDownloadVersion(
+                                    handleRestore(
                                       detail.doc,
-                                      version
+                                      version.version
                                     )
                                   }
                                 >
-                                  Télécharger
+                                  Restaurer
                                 </button>
-                                {canWrite && (
-                                  <button
-                                    className="btn btn-sm btn-warning"
-                                    onClick={() =>
-                                      handleRestore(
-                                        detail.doc,
-                                        version.version
-                                      )
-                                    }
-                                  >
-                                    Restaurer
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                <div className="modal-actions">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={showInfo}
-                  >
-                    Retour
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={closeDetail}
-                  >
-                    Fermer
-                  </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              </>
-            )}
-          </div>
-        </div>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={showInfo}
+                >
+                  Retour
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={closeDetail}
+                >
+                  Fermer
+                </button>
+              </div>
+            </>
+          )}
+        </Modal>
       )}
 
       {/* ----------------------------------------------------------------- */}
       {/* Modale édition                                                     */}
       {/* ----------------------------------------------------------------- */}
       {editOpen && detail && (
-        <div
-          className="modal-overlay"
-          onClick={closeEdit}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="edit-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="edit-modal-title">Modifier le document</h2>
+        <Modal onClose={closeEdit} title="Modifier le document">
+          <form onSubmit={handleEditSubmit}>
+            {editError && (
+              <div className="form-error" role="alert">
+                {editError}
+              </div>
+            )}
 
-            <form onSubmit={handleEditSubmit}>
-              {editError && (
-                <div className="form-error" role="alert">
-                  {editError}
-                </div>
-              )}
+            <div className="form-group">
+              <label htmlFor="edit-titre">Titre *</label>
+              <input
+                id="edit-titre"
+                type="text"
+                value={editForm.titre}
+                onChange={event =>
+                  setEditForm(prev => ({
+                    ...prev,
+                    titre: event.target.value,
+                  }))
+                }
+                required
+              />
+            </div>
 
-              <div className="form-group">
-                <label htmlFor="edit-titre">Titre *</label>
-                <input
-                  id="edit-titre"
-                  type="text"
-                  value={editForm.titre}
-                  onChange={event =>
+            <div className="form-group">
+              <label htmlFor="edit-description">Description</label>
+              <textarea
+                id="edit-description"
+                rows={2}
+                value={editForm.description}
+                onChange={event =>
+                  setEditForm(prev => ({
+                    ...prev,
+                    description: event.target.value,
+                  }))
+                }
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="edit-category">Catégorie</label>
+              <select
+                id="edit-category"
+                value={editForm.category_id}
+                onChange={event =>
+                  handleEditCategoryChange(event.target.value)
+                }
+              >
+                <option value="">— Sans catégorie —</option>
+                {categories.map(category => (
+                  <option key={category.id} value={category.id}>
+                    {category.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {editCategory && editCategory.champs.length > 0 && (
+              <fieldset className="metadata-editor">
+                <legend>Informations de la catégorie</legend>
+                {renderMetadataInputs(
+                  editCategory.champs,
+                  editForm.meta,
+                  (nom, value) =>
                     setEditForm(prev => ({
                       ...prev,
-                      titre: event.target.value,
-                    }))
-                  }
-                  required
-                />
-              </div>
+                      meta: { ...prev.meta, [nom]: value },
+                    })),
+                  'edit-meta'
+                )}
+              </fieldset>
+            )}
 
-              <div className="form-group">
-                <label htmlFor="edit-description">Description</label>
-                <textarea
-                  id="edit-description"
-                  rows={2}
-                  value={editForm.description}
-                  onChange={event =>
-                    setEditForm(prev => ({
-                      ...prev,
-                      description: event.target.value,
-                    }))
-                  }
-                />
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="edit-category">Catégorie</label>
-                <select
-                  id="edit-category"
-                  value={editForm.category_id}
-                  onChange={event =>
-                    handleEditCategoryChange(event.target.value)
-                  }
-                >
-                  <option value="">— Sans catégorie —</option>
-                  {categories.map(category => (
-                    <option key={category.id} value={category.id}>
-                      {category.nom}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {editCategory && editCategory.champs.length > 0 && (
-                <fieldset className="metadata-editor">
-                  <legend>Informations de la catégorie</legend>
-                  {renderMetadataInputs(
-                    editCategory.champs,
-                    editForm.meta,
-                    (nom, value) =>
-                      setEditForm(prev => ({
-                        ...prev,
-                        meta: { ...prev.meta, [nom]: value },
-                      })),
-                    'edit-meta'
-                  )}
-                </fieldset>
-              )}
-
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={closeEdit}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={submitting}
-                >
-                  Enregistrer
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={closeEdit}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting}
+              >
+                {submitting ? 'Enregistrement…' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* ----------------------------------------------------------------- */}
       {/* Modale nouvelle version                                            */}
       {/* ----------------------------------------------------------------- */}
       {versionOpen && detail && (
-        <div
-          className="modal-overlay"
-          onClick={closeVersion}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="version-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="version-modal-title">
-              Nouvelle version de « {detail.doc.titre} »
-            </h2>
+        <Modal onClose={closeVersion} title={`Nouvelle version de « ${detail.doc.titre} »`}>
+          <form onSubmit={handleVersionSubmit}>
+            {versionError && (
+              <div className="form-error" role="alert">
+                {versionError}
+              </div>
+            )}
 
-            <form onSubmit={handleVersionSubmit}>
-              {versionError && (
-                <div className="form-error" role="alert">
-                  {versionError}
-                </div>
-              )}
-
-              <div className="form-group">
-                <label htmlFor="version-file">Fichier *</label>
-                <input
-                  id="version-file"
-                  type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.txt,.docx,.xlsx,.pptx"
-                  onChange={event =>
-                    setVersionForm(prev => ({
-                      ...prev,
-                      file: event.target.files?.[0] ?? null,
-                    }))
-                  }
+            <div className="form-group">
+              <label htmlFor="version-file">Fichier *</label>
+              <input
+                id="version-file"
+                type="file"
+                  accept={DOCUMENT_EXTENSIONS.join(',')}
+                  aria-describedby="version-file-hint"
+                onChange={event =>
+                  setVersionForm(prev => ({
+                    ...prev,
+                    file: event.target.files?.[0] ?? null,
+                  }))
+                }
                 />
-              </div>
+                <p className="form-hint" id="version-file-hint">{FILE_HINT}</p>
+            </div>
 
-              <div className="form-group">
-                <label htmlFor="version-commentaire">Commentaire</label>
-                <input
-                  id="version-commentaire"
-                  type="text"
-                  value={versionForm.commentaire}
-                  onChange={event =>
-                    setVersionForm(prev => ({
-                      ...prev,
-                      commentaire: event.target.value,
-                    }))
-                  }
-                />
-              </div>
+            <div className="form-group">
+              <label htmlFor="version-commentaire">Commentaire</label>
+              <input
+                id="version-commentaire"
+                type="text"
+                value={versionForm.commentaire}
+                onChange={event =>
+                  setVersionForm(prev => ({
+                    ...prev,
+                    commentaire: event.target.value,
+                  }))
+                }
+              />
+            </div>
 
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={closeVersion}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={submitting}
-                >
-                  Enregistrer la version
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={closeVersion}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting}
+              >
+                {submitting ? 'Enregistrement…' : 'Enregistrer la version'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* ----------------------------------------------------------------- */}
       {/* Modale confirmation de suppression                                 */}
       {/* ----------------------------------------------------------------- */}
       {deleteTarget && (
-        <div
-          className="modal-overlay"
-          onClick={closeDelete}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="delete-modal-title">Supprimer le document</h2>
-
-            {deleteError && (
-              <div className="form-error" role="alert">
-                {deleteError}
-              </div>
-            )}
-
-            <p>
-              Voulez-vous vraiment supprimer{' '}
-              <strong>{deleteTarget.titre}</strong> ? Le document sera marqué
-              comme supprimé (suppression logique).
-            </p>
-
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={closeDelete}
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                className="btn btn-warning"
-                onClick={handleDelete}
-                disabled={submitting}
-              >
-                Supprimer
-              </button>
+        <Modal onClose={closeDelete} title="Supprimer le document">
+          {deleteError && (
+            <div className="form-error" role="alert">
+              {deleteError}
             </div>
+          )}
+
+          <p>
+            Voulez-vous vraiment supprimer{' '}
+            <strong>{deleteTarget.titre}</strong> ? Le document sera marqué
+            comme supprimé (suppression logique).
+          </p>
+
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={closeDelete}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              className="btn btn-warning"
+              onClick={handleDelete}
+              disabled={submitting}
+            >
+              {submitting ? 'Suppression…' : 'Supprimer'}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );
