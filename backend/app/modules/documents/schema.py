@@ -35,6 +35,7 @@ class DocumentResponse(BaseModel):
     owner_id: Optional[str] = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     statut: str
+    statut_verification: Optional[str] = None
     current_version: int
     date_creation: datetime
     date_modification: datetime
@@ -52,6 +53,56 @@ class PaginatedDocuments(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class VerificationResultResponse(BaseModel):
+    """Résultat d'une vérification de complétude des metadata."""
+
+    document_id: str
+    verifie: bool
+    statut: str
+    statut_verification: Optional[str] = None
+    category_id: Optional[str] = None
+    category_nom: Optional[str] = None
+    champs_obligatoires: list[str] = Field(default_factory=list)
+    champs_ok: list[str] = Field(default_factory=list)
+    champs_manquants: list[str] = Field(default_factory=list)
+    champs_invalides: list[str] = Field(default_factory=list)
+    erreurs: list[str] = Field(default_factory=list)
+    completeness_percent: float = 100.0
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class CorrectFieldRequest(BaseModel):
+    """Payload de correction d'un champ (0 et false sont des valeurs valides)."""
+
+    field_name: str = Field(min_length=1, max_length=100)
+    value: Any = None
+
+    @field_validator("value")
+    @classmethod
+    def _not_null(cls, v: Any) -> Any:
+        if v is None:
+            raise ValueError("La valeur ne peut pas être null.")
+        return v
+
+
+class CorrectionResponse(BaseModel):
+    """Résultat d'une correction de champ."""
+
+    success: bool
+    changed: bool = True
+    document_id: str
+    field: str
+    value: Any = None
+    previous_value: Any = None
+    message: str = ""
+    statut_verification: Optional[str] = None
+    verification: Optional[VerificationResultResponse] = None
+
+
+class VerificationStatusResponse(VerificationResultResponse):
+    """Statut de vérification courant (sans relancer l'analyse, sauf champs)."""
 
 
 class DocumentUpdate(BaseModel):

@@ -2,6 +2,7 @@
 
 import { useState, useContext } from 'react';
 import { AuthContext } from '../context/AuthContext';
+import { Icon } from '../components/Icon';
 
 export function LoginPage() {
   const authContext = useContext(AuthContext);
@@ -14,36 +15,30 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<'email' | 'password' | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const validateForm = (): boolean => {
-    if (!email.trim()) {
-      setError('L\'email est requis');
+    const invalid = (field: 'email' | 'password', message: string) => {
+      setInvalidField(field);
+      setError(message);
+      document.getElementById(field)?.focus();
       return false;
-    }
-    if (!password) {
-      setError('Le mot de passe est requis');
-      return false;
-    }
-    if (password.length < 12) {
-      setError('Le mot de passe doit contenir au moins 12 caractères');
-      return false;
-    }
-    if (password.length > 128) {
-      setError('Le mot de passe ne doit pas dépasser 128 caractères');
-      return false;
-    }
+    };
+    if (!email.trim()) return invalid('email', "L'email est requis");
+    if (!password) return invalid('password', 'Le mot de passe est requis');
+    if (password.length < 12) return invalid('password', 'Le mot de passe doit contenir au moins 12 caractères');
+    if (password.length > 128) return invalid('password', 'Le mot de passe ne doit pas dépasser 128 caractères');
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      setError('Format d\'email invalide');
-      return false;
-    }
+    if (!emailRegex.test(email)) return invalid('email', "Format d'email invalide");
     return true;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
     setError(null);
+    setInvalidField(null);
 
     if (!validateForm()) {
       return;
@@ -81,14 +76,24 @@ export function LoginPage() {
   };
 
   return (
-    <div className="login-page">
+    <main className="login-page">
       <div className="login-container">
+        <div className="login-art" aria-hidden="true">
+          <div className="archive-illustration">
+            <div className="archive-folder archive-folder-back" />
+            <div className="archive-folder archive-folder-middle" />
+            <div className="archive-sheet" />
+            <div className="archive-folder archive-folder-front"><Icon name="archive" /></div>
+          </div>
+        </div>
         <div className="login-card">
+          <span className="brand-mark"><Icon name="archive" /></span>
           <h1 className="login-title">SmartGED AI</h1>
           <p className="login-subtitle">Connexion administrateur</p>
 
-          {error && (
+          {error && !invalidField && (
             <div className="alert alert-error" role="alert">
+              <Icon name="alert" />
               {error}
             </div>
           )}
@@ -104,8 +109,11 @@ export function LoginPage() {
                 placeholder="admin@smartged.ai"
                 autoComplete="email"
                 disabled={isLoading}
+                aria-invalid={invalidField === 'email' || undefined}
+                aria-describedby={invalidField === 'email' ? 'email-error' : undefined}
                 required
               />
+              {invalidField === 'email' && <p className="field-error" id="email-error" role="alert">{error}</p>}
             </div>
 
             <div className="form-group">
@@ -116,8 +124,10 @@ export function LoginPage() {
                   className="toggle-password"
                   onClick={() => setShowPassword(!showPassword)}
                   aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  aria-controls="password"
+                  disabled={isLoading}
                 >
-                  {showPassword ? '🙈' : '👁️'}
+                  {showPassword ? 'Masquer' : 'Afficher'}
                 </button>
               </div>
               <input
@@ -128,11 +138,14 @@ export function LoginPage() {
                 placeholder="••••••••••••"
                 autoComplete="current-password"
                 disabled={isLoading}
+                aria-invalid={invalidField === 'password' || undefined}
+                aria-describedby={invalidField === 'password' ? 'password-hint password-error' : 'password-hint'}
                 required
                 minLength={12}
                 maxLength={128}
               />
-              <p className="form-hint">Minimum 12 caractères</p>
+              <p className="form-hint" id="password-hint">Minimum 12 caractères</p>
+              {invalidField === 'password' && <p className="field-error" id="password-error" role="alert">{error}</p>}
             </div>
 
             <button
@@ -140,15 +153,15 @@ export function LoginPage() {
               className="btn btn-primary btn-full"
               disabled={isLoading}
             >
-              {isLoading ? 'Connexion en cours...' : 'Se connecter'}
+              {isLoading ? <><span className="spinner-small" aria-hidden="true" /> Connexion en cours...</> : <>Se connecter <Icon name="arrow" /></>}
             </button>
           </form>
 
           <p className="login-footer">
-            SmartGED AI - Système intelligent de gestion électronique des documents
+            Gestion électronique des documents
           </p>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

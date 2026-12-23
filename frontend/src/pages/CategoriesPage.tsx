@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { Icon } from '../components/Icon';
+import { Modal } from '../components/Modal';
+import { WorkspaceHeader } from '../components/WorkspaceHeader';
 import { useToast } from '../components/Toast';
 import { apiClient, ApiError } from '../api/client';
 import type {
@@ -252,6 +255,19 @@ export function CategoriesPage() {
     }
   };
 
+  const handleActivate = async (category: Category) => {
+    setSubmitting(true);
+    try {
+      await apiClient.updateCategory(category.id, { actif: true });
+      showToast('success', 'Catégorie activée');
+      await loadCategories();
+    } catch (err) {
+      showToast('error', errorMessage(err, 'Erreur lors de l’activation'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   // -----------------------------------------------------------------------
   // Recherche / pagination
   // -----------------------------------------------------------------------
@@ -288,23 +304,24 @@ export function CategoriesPage() {
   // -----------------------------------------------------------------------
   return (
     <div className="categories-page">
-      <header className="dashboard-header">
-        <div className="header-content">
+      <WorkspaceHeader />
+      <main className="dashboard-content">
+        <div className="page-header">
           <h1>Catégories de documents</h1>
         </div>
-      </header>
-
-      <main className="dashboard-content">
         <div className="categories-toolbar">
           <form className="search-form" onSubmit={handleSearchSubmit} role="search">
             <label htmlFor="category-search">Rechercher</label>
-            <input
-              id="category-search"
-              type="search"
-              value={searchInput}
-              onChange={event => setSearchInput(event.target.value)}
-              placeholder="Nom de la catégorie..."
-            />
+            <div className="search-input">
+              <Icon name="search" />
+              <input
+                id="category-search"
+                type="search"
+                value={searchInput}
+                onChange={event => setSearchInput(event.target.value)}
+                placeholder="Nom de la catégorie..."
+              />
+            </div>
             <button type="submit" className="btn btn-secondary">
               Rechercher
             </button>
@@ -323,8 +340,8 @@ export function CategoriesPage() {
           </label>
 
           {canWrite && (
-            <button className="btn btn-primary" onClick={openCreate}>
-              Nouvelle catégorie
+            <button className="btn btn-primary toolbar-action" onClick={openCreate}>
+              <Icon name="plus" /> Nouvelle catégorie
             </button>
           )}
         </div>
@@ -340,12 +357,12 @@ export function CategoriesPage() {
 
         {loading ? (
           <p className="loading-state" role="status">
-            Chargement...
+            <span className="spinner-small" aria-hidden="true" /> Chargement...
           </p>
         ) : !error ? (
           <>
-            <div className="table-container">
-              <table className="categories-table" role="grid">
+            <div className="table-container" role="region" aria-label="Liste des catégories" tabIndex={0}>
+              <table className="categories-table">
                 <thead>
                   <tr>
                     <th scope="col">Nom</th>
@@ -359,13 +376,24 @@ export function CategoriesPage() {
                   {categories.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="empty-state">
-                        Aucune catégorie trouvée
+                        <div className="empty-content">
+                          <span className="tile-icon"><Icon name="folder" /></span>
+                          <strong>Aucune catégorie trouvée</strong>
+                          {canWrite && <button type="button" className="btn btn-primary btn-sm" onClick={openCreate}>
+                            <Icon name="plus" /> Nouvelle catégorie
+                          </button>}
+                        </div>
                       </td>
                     </tr>
                   ) : (
                     categories.map(category => (
                       <tr key={category.id}>
-                        <td>{category.nom}</td>
+                        <th scope="row">
+                          <div className="record-cell">
+                            <span className="file-mark"><Icon name="folder" /></span>
+                            <strong>{category.nom}</strong>
+                          </div>
+                        </th>
                         <td>{category.description || '—'}</td>
                         <td>{category.champs.length}</td>
                         <td>
@@ -386,15 +414,24 @@ export function CategoriesPage() {
                                   onClick={() => openEdit(category)}
                                   title="Modifier"
                                 >
-                                  ✏️
+                                  Modifier
                                 </button>
-                                {category.actif && (
+                                {category.actif ? (
                                   <button
                                     className="btn btn-sm btn-warning"
                                     onClick={() => openDelete(category)}
                                     title="Désactiver"
                                   >
-                                    🚫
+                                    Désactiver
+                                  </button>
+                                ) : (
+                                  <button
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => handleActivate(category)}
+                                    disabled={submitting}
+                                    title="Activer"
+                                  >
+                                    Activer
                                   </button>
                                 )}
                               </>
@@ -435,256 +472,226 @@ export function CategoriesPage() {
       {/* Modale création / modification                                     */}
       {/* ----------------------------------------------------------------- */}
       {modal && (
-        <div
-          className="modal-overlay"
-          onClick={closeModal}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="category-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="category-modal-title">
-              {modal.mode === 'create'
+        <Modal onClose={closeModal} title={modal.mode === 'create'
                 ? 'Créer une catégorie'
-                : `Modifier ${modal.category.nom}`}
-            </h2>
+                : `Modifier ${modal.category.nom}`} wide>
+          <form onSubmit={handleSubmit}>
+            {formError && (
+              <div className="form-error" role="alert">
+                {formError}
+              </div>
+            )}
 
-            <form onSubmit={handleSubmit}>
-              {formError && (
-                <div className="form-error" role="alert">
-                  {formError}
-                </div>
+            <div className="form-group">
+              <label htmlFor="category-nom">Nom de la catégorie</label>
+              <input
+                id="category-nom"
+                type="text"
+                value={form.nom}
+                onChange={event =>
+                  setForm(prev => ({ ...prev, nom: event.target.value }))
+                }
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="category-description">Description</label>
+              <textarea
+                id="category-description"
+                value={form.description}
+                onChange={event =>
+                  setForm(prev => ({
+                    ...prev,
+                    description: event.target.value,
+                  }))
+                }
+                rows={2}
+              />
+            </div>
+
+            <div className="form-row">
+              <div className="form-group">
+                <label htmlFor="category-couleur">Couleur (hex)</label>
+                <input
+                  id="category-couleur"
+                  type="text"
+                  value={form.couleur}
+                  placeholder="#3b82f6"
+                  onChange={event =>
+                    setForm(prev => ({ ...prev, couleur: event.target.value }))
+                  }
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="category-icone">Icône</label>
+                <input
+                  id="category-icone"
+                  type="text"
+                  value={form.icone}
+                  placeholder="receipt"
+                  onChange={event =>
+                    setForm(prev => ({ ...prev, icone: event.target.value }))
+                  }
+                />
+              </div>
+            </div>
+
+            <fieldset className="fields-editor">
+              <legend>Champs dynamiques</legend>
+
+              {form.champs.length === 0 && (
+                <p className="fields-empty">Aucun champ pour l'instant.</p>
               )}
 
-              <div className="form-group">
-                <label htmlFor="category-nom">Nom de la catégorie</label>
-                <input
-                  id="category-nom"
-                  type="text"
-                  value={form.nom}
-                  onChange={event =>
-                    setForm(prev => ({ ...prev, nom: event.target.value }))
-                  }
-                  required
-                />
-              </div>
-
-              <div className="form-group">
-                <label htmlFor="category-description">Description</label>
-                <textarea
-                  id="category-description"
-                  value={form.description}
-                  onChange={event =>
-                    setForm(prev => ({
-                      ...prev,
-                      description: event.target.value,
-                    }))
-                  }
-                  rows={2}
-                />
-              </div>
-
-              <div className="form-row">
-                <div className="form-group">
-                  <label htmlFor="category-couleur">Couleur (hex)</label>
-                  <input
-                    id="category-couleur"
-                    type="text"
-                    value={form.couleur}
-                    placeholder="#3b82f6"
-                    onChange={event =>
-                      setForm(prev => ({ ...prev, couleur: event.target.value }))
-                    }
-                  />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="category-icone">Icône</label>
-                  <input
-                    id="category-icone"
-                    type="text"
-                    value={form.icone}
-                    placeholder="receipt"
-                    onChange={event =>
-                      setForm(prev => ({ ...prev, icone: event.target.value }))
-                    }
-                  />
-                </div>
-              </div>
-
-              <fieldset className="fields-editor">
-                <legend>Champs dynamiques</legend>
-
-                {form.champs.length === 0 && (
-                  <p className="fields-empty">Aucun champ pour l'instant.</p>
-                )}
-
-                {form.champs.map(field => (
-                  <div className="field-row" key={field.key}>
-                    <div className="form-group">
-                      <label htmlFor={`${field.key}-nom`}>Nom du champ</label>
-                      <input
-                        id={`${field.key}-nom`}
-                        type="text"
-                        value={field.nom}
-                        onChange={event =>
-                          updateField(field.key, { nom: event.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label htmlFor={`${field.key}-libelle`}>Libellé</label>
-                      <input
-                        id={`${field.key}-libelle`}
-                        type="text"
-                        value={field.libelle}
-                        onChange={event =>
-                          updateField(field.key, { libelle: event.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="form-group">
-                      <label htmlFor={`${field.key}-type`}>Type</label>
-                      <select
-                        id={`${field.key}-type`}
-                        value={field.type}
-                        onChange={event =>
-                          updateField(field.key, {
-                            type: event.target
-                              .value as CategoryFieldType,
-                          })
-                        }
-                      >
-                        {FIELD_TYPES.map(type => (
-                          <option key={type} value={type}>
-                            {FIELD_TYPE_LABELS[type]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="form-group checkbox-group">
-                      <label htmlFor={`${field.key}-requis`}>Requis</label>
-                      <input
-                        id={`${field.key}-requis`}
-                        type="checkbox"
-                        checked={field.requis}
-                        onChange={event =>
-                          updateField(field.key, {
-                            requis: event.target.checked,
-                          })
-                        }
-                      />
-                    </div>
-                    {field.type === 'liste' && (
-                      <div className="form-group">
-                        <label htmlFor={`${field.key}-options`}>
-                          Options (séparées par des virgules)
-                        </label>
-                        <input
-                          id={`${field.key}-options`}
-                          type="text"
-                          value={field.options}
-                          onChange={event =>
-                            updateField(field.key, {
-                              options: event.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-danger"
-                      onClick={() => removeField(field.key)}
-                      title="Supprimer le champ"
-                    >
-                      ✕
-                    </button>
+              {form.champs.map(field => (
+                <div className="field-row" key={field.key}>
+                  <div className="form-group">
+                    <label htmlFor={`${field.key}-nom`}>Nom du champ</label>
+                    <input
+                      id={`${field.key}-nom`}
+                      type="text"
+                      value={field.nom}
+                      onChange={event =>
+                        updateField(field.key, { nom: event.target.value })
+                      }
+                    />
                   </div>
-                ))}
+                  <div className="form-group">
+                    <label htmlFor={`${field.key}-libelle`}>Libellé</label>
+                    <input
+                      id={`${field.key}-libelle`}
+                      type="text"
+                      value={field.libelle}
+                      onChange={event =>
+                        updateField(field.key, { libelle: event.target.value })
+                      }
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label htmlFor={`${field.key}-type`}>Type</label>
+                    <select
+                      id={`${field.key}-type`}
+                      value={field.type}
+                      onChange={event =>
+                        updateField(field.key, {
+                          type: event.target
+                            .value as CategoryFieldType,
+                        })
+                      }
+                    >
+                      {FIELD_TYPES.map(type => (
+                        <option key={type} value={type}>
+                          {FIELD_TYPE_LABELS[type]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <label className="checkbox-label">
+                    <input
+                      id={`${field.key}-requis`}
+                      type="checkbox"
+                      checked={field.requis}
+                      onChange={event =>
+                        updateField(field.key, {
+                          requis: event.target.checked,
+                        })
+                      }
+                    />
+                    Requis
+                  </label>
+                  {field.type === 'liste' && (
+                    <div className="form-group field-options">
+                      <label htmlFor={`${field.key}-options`}>
+                        Options (séparées par des virgules)
+                      </label>
+                      <input
+                        id={`${field.key}-options`}
+                        type="text"
+                        value={field.options}
+                        onChange={event =>
+                          updateField(field.key, {
+                            options: event.target.value,
+                          })
+                        }
+                      />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-remove-field"
+                    onClick={() => removeField(field.key)}
+                    title="Supprimer le champ"
+                  >
+                    <Icon name="close" /> Supprimer le champ
+                  </button>
+                </div>
+              ))}
 
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={addField}
-                >
-                  + Ajouter un champ
-                </button>
-              </fieldset>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={addField}
+              >
+                <Icon name="plus" /> Ajouter un champ
+              </button>
+            </fieldset>
 
-              <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={closeModal}
-                >
-                  Annuler
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={submitting}
-                >
-                  {modal.mode === 'create' ? 'Créer' : 'Enregistrer'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={closeModal}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting}
+              >
+                {submitting ? <><span className="spinner-small" aria-hidden="true" /> Enregistrement…</> : modal.mode === 'create' ? 'Créer' : 'Enregistrer'}
+              </button>
+            </div>
+          </form>
+        </Modal>
       )}
 
       {/* ----------------------------------------------------------------- */}
       {/* Modale de confirmation de désactivation                            */}
       {/* ----------------------------------------------------------------- */}
       {deleteTarget && (
-        <div
-          className="modal-overlay"
-          onClick={closeDelete}
-          role="presentation"
-        >
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="delete-modal-title"
-            onClick={event => event.stopPropagation()}
-          >
-            <h2 id="delete-modal-title">Désactiver la catégorie</h2>
-
-            {deleteError && (
-              <div className="form-error" role="alert">
-                {deleteError}
-              </div>
-            )}
-
-            <p>
-              Voulez-vous vraiment désactiver la catégorie{' '}
-              <strong>{deleteTarget.nom}</strong> ? Elle ne sera plus proposée
-              pour les nouveaux documents.
-            </p>
-
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={closeDelete}
-              >
-                Annuler
-              </button>
-              <button
-                type="button"
-                className="btn btn-warning"
-                onClick={handleDelete}
-                disabled={submitting}
-              >
-                Désactiver
-              </button>
+        <Modal onClose={closeDelete} title="Désactiver la catégorie">
+          {deleteError && (
+            <div className="form-error" role="alert">
+              {deleteError}
             </div>
+          )}
+
+          <p>
+            Voulez-vous vraiment désactiver la catégorie{' '}
+            <strong>{deleteTarget.nom}</strong> ? Elle ne sera plus proposée
+            pour les nouveaux documents.
+          </p>
+
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={closeDelete}
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              className="btn btn-warning"
+              onClick={handleDelete}
+              disabled={submitting}
+            >
+              {submitting ? 'Désactivation…' : 'Désactiver'}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
     </div>
   );

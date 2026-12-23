@@ -28,12 +28,15 @@ from app.modules.documents.dao import (
 )
 from app.modules.documents.exceptions import (
     DocumentError,
+    DocumentFieldInvalidError,
     DocumentNotFoundError,
     DocumentValidationError,
+    DocumentVerificationError,
     DocumentVersionNotFoundError,
     FileTooLargeError,
     GridFSOperationError,
     InvalidFileError,
+    MandatoryFieldMissingError,
     MetadataValidationError,
     UnsupportedFileTypeError,
     VersionConflictError,
@@ -45,6 +48,11 @@ from app.modules.documents.model import (
     MAX_FILE_SIZE,
     STATUT_ACTIF,
     STATUT_SUPPRIME,
+    STATUT_COMPLET,
+    STATUT_CORRIGE,
+    STATUT_EN_COURS,
+    STATUT_INCOMPLET,
+    STATUT_NON_VERIFI,
     Document,
     DocumentVersion,
     clean_filename,
@@ -52,10 +60,12 @@ from app.modules.documents.model import (
     title_from_filename,
 )
 from app.modules.documents.schema import (
+    CorrectionResponse,
     DocumentResponse,
     DocumentUpdate,
     DocumentVersionResponse,
     PaginatedDocuments,
+    VerificationResultResponse,
 )
 
 
@@ -287,6 +297,7 @@ class DocumentService:
             owner_id=document.owner_id,
             metadata=document.metadata,
             statut=document.statut,
+            statut_verification=document.statut_verification,
             current_version=document.current_version,
             date_creation=document.date_creation,
             date_modification=document.date_modification,
@@ -907,6 +918,157 @@ class DocumentService:
                 f"Version {version_number} introuvable."
             )
         return self._build_download(version)
+
+    # -- Vérification et correction (Member 1) ------------------------------
+    # statut_verification est indépendant de statut (cycle de vie UML
+    # actif/supprime, géré par Member 2) : la vérification ne modifie
+    # jamais `statut` et ne déclenche aucune validation définitive.
+
+    def _track_verification_change(self, document_id, field_name, old_value, new_value, changed_by):
+        """Enregistre un changement dans document_verification_tracks."""
+        from bson import ObjectId
+        oid = _to_object_id(document_id)
+        self.db["document_verification_tracks"].insert_one({
+            "document_id": oid if oid is not None else document_id,
+            "field_name": field_name,
+            "old_value": old_value,
+            "new_value": new_value,
+            "changed_by": changed_by,
+            "date_creation": datetime.now(timezone.utc),
+        })
+
+    def _get_category_field_definition(self, category_id, field_name):
+        try:
+            category = self._load_active_category(category_id)
+        except CategoryNotFoundError:
+            return None
+        for f in category.champs:
+            if f.nom == field_name:
+                return f
+        return None
+
+    def _analyse_metadata(self, doc: dict[str, Any]) -> dict[str, Any]:
+        metadata = dict(doc.get("metadata") or {})
+        category_id = doc.get("category_id")
+        champs_ok: list[str] = []
+        champs_manquants: list[str] = []
+        champs_invalides: list[str] = []
+        erreurs: list[str] = []
+        obligatoires: list[str] = []
+        category_nom = None
+        if category_id:
+            category = self._load_active_category(category_id)
+            category_nom = category.nom
+            fields = {f.nom: f for f in category.champs}
+            obligatoires = [f.nom for f in category.champs if f.requis]
+            for nom, field in fields.items():
+                if nom not in metadata:  # 0/False présents => clé présente
+                    if field.requis:
+                        msg = f"Champ obligatoire '{field.libelle}' ({nom}) manquant."
+                        champs_manquants.append(msg); erreurs.append(msg)
+                else:
+                    try:
+                        _check_field_type(field, metadata[nom]); champs_ok.append(nom)
+                    except MetadataValidationError as e:
+                        msg = f"'{field.libelle}' ({nom}) : {e}"
+                        champs_invalides.append(msg); erreurs.append(msg)
+            for key in metadata:
+                if key not in fields:
+                    msg = f"Champ inconnu '{key}' pour la catégorie '{category.nom}'."
+                    champs_invalides.append(msg); erreurs.append(msg)
+        else:
+            try:
+                _validate_free_metadata(metadata)
+                champs_ok = list(metadata.keys())
+            except MetadataValidationError as e:
+                erreurs.append(str(e)); champs_invalides.append(str(e))
+        total = len(obligatoires) if category_id else len(champs_ok)
+        ok_requis = sum(1 for n in obligatoires if n in champs_ok)
+        completeness = 100.0 if not category_id else (round(100.0 * ok_requis / total, 2) if total else 100.0)
+        return {"metadata": metadata, "category_id": category_id, "category_nom": category_nom,
+                "champs_obligatoires": obligatoires, "champs_ok": champs_ok,
+                "champs_manquants": champs_manquants, "champs_invalides": champs_invalides,
+                "erreurs": erreurs, "completeness_percent": completeness}
+
+    def _verification_result(self, doc, analysis, statut_verification=None):
+        sv = statut_verification or doc.get("statut_verification") or STATUT_NON_VERIFI
+        return VerificationResultResponse(
+            document_id=str(doc["_id"]), verifie=(sv == STATUT_COMPLET),
+            statut=doc.get("statut", STATUT_ACTIF), statut_verification=sv,
+            category_id=doc.get("category_id"), category_nom=analysis["category_nom"],
+            champs_obligatoires=analysis["champs_obligatoires"], champs_ok=analysis["champs_ok"],
+            champs_manquants=analysis["champs_manquants"], champs_invalides=analysis["champs_invalides"],
+            erreurs=analysis["erreurs"], completeness_percent=analysis["completeness_percent"],
+            metadata=analysis["metadata"])
+
+    @staticmethod
+    def _derive_statut_verification(analysis) -> str:
+        if analysis["champs_manquants"]:
+            return STATUT_INCOMPLET
+        if analysis["champs_invalides"]:
+            return STATUT_CORRIGE
+        return STATUT_COMPLET
+
+    def _load_for_verification(self, document_id, viewer_id, is_admin):
+        doc = self._load_visible(document_id, viewer_id, is_admin)
+        if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
+            raise DocumentNotFoundError("Document introuvable.")
+        return doc
+
+    def demarrer_verification(self, document_id, initiated_by, viewer_id=None, is_admin=False):
+        doc = self._load_for_verification(document_id, viewer_id or initiated_by, is_admin)
+        self.document_dao.update(document_id, {"statut_verification": STATUT_EN_COURS, "date_modification": datetime.now(timezone.utc)})
+        analysis = self._analyse_metadata(doc)
+        return {"document_id": str(doc["_id"]), "statut_verification": STATUT_EN_COURS,
+                "categorie": analysis["category_nom"] or "libre",
+                "champs_obligatoires": analysis["champs_obligatoires"], "initie_par": initiated_by,
+                "date_debut": datetime.now(timezone.utc).isoformat()}
+
+    def verify_document_metadata(self, document_id, viewer_id=None, is_admin=False) -> VerificationResultResponse:
+        doc = self._load_for_verification(document_id, viewer_id, is_admin)
+        analysis = self._analyse_metadata(doc)
+        sv = self._derive_statut_verification(analysis)
+        updated = self.document_dao.update(document_id, {"statut_verification": sv, "date_modification": datetime.now(timezone.utc)})
+        return self._verification_result(updated or doc, analysis, sv)
+
+    def get_verification_status(self, document_id, viewer_id=None, is_admin=False) -> VerificationResultResponse:
+        doc = self._load_for_verification(document_id, viewer_id, is_admin)
+        return self._verification_result(doc, self._analyse_metadata(doc))
+
+    def corriger_champ_obligatoire(self, document_id, field_name, value, corrected_by, viewer_id=None, is_admin=False) -> CorrectionResponse:
+        """Corrige un champ ; valide AVANT toute écriture (aucune modif si invalide)."""
+        doc = self._load_for_verification(document_id, viewer_id or corrected_by, is_admin)
+        if value is None:
+            raise DocumentFieldInvalidError("La valeur ne peut pas être null.")
+        category_id = doc.get("category_id")
+        if not category_id:
+            raise DocumentVerificationError("Aucune catégorie associée à ce document.")
+        category = self._load_active_category(category_id)
+        fields = {f.nom: f for f in category.champs}
+        if field_name not in fields:
+            raise DocumentFieldInvalidError(f"Champ '{field_name}' inconnu pour la catégorie '{category.nom}'.")
+        field = fields[field_name]
+        try:
+            validated = _check_field_type(field, value)
+        except MetadataValidationError as e:
+            raise DocumentFieldInvalidError(str(e)) from e
+        metadata = dict(doc.get("metadata") or {})
+        old_value = metadata.get(field_name)
+        if field_name in metadata and old_value == validated and type(old_value) is type(validated):
+            return CorrectionResponse(success=True, changed=False, document_id=str(doc["_id"]), field=field_name,
+                value=validated, previous_value=old_value, message="Aucun changement.",
+                statut_verification=doc.get("statut_verification") or STATUT_NON_VERIFI,
+                verification=self._verification_result(doc, self._analyse_metadata(doc)))
+        metadata[field_name] = validated
+        self._track_verification_change(document_id, field_name, old_value, validated, corrected_by)
+        updated = self.document_dao.update(document_id, {
+            "metadata": metadata, "statut_verification": STATUT_NON_VERIFI,
+            "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc)})
+        updated = updated or {**doc, "metadata": metadata}
+        return CorrectionResponse(success=True, changed=True, document_id=str(doc["_id"]), field=field_name,
+            value=validated, previous_value=old_value, message=f"Champ '{field.libelle}' corrigé avec succès.",
+            statut_verification=STATUT_NON_VERIFI,
+            verification=self._verification_result(updated, self._analyse_metadata(updated)))
 
     # -- Suppression logique -------------------------------------------------
 

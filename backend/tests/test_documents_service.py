@@ -13,7 +13,9 @@ from pymongo.errors import DuplicateKeyError
 
 from app.modules.categories.model import Category
 from app.modules.documents.exceptions import (
+    DocumentFieldInvalidError,
     DocumentNotFoundError,
+    DocumentVerificationError,
     DocumentValidationError,
     DocumentVersionNotFoundError,
     FileTooLargeError,
@@ -1228,3 +1230,112 @@ class TestSoftDelete:
                 VALID_ID, deleted_by="a",
                 viewer_id="a", is_admin=True,
             )
+
+
+class TestVerificationCorrection:
+    """Member 1 : vérification/correction metadata (statut_verification)."""
+
+    def _cat_doc(self, env, metadata):
+        cat = seed_category(env)
+        cat_id = str(cat["_id"])
+        base = seed_document(env, category_id=cat_id, metadata=metadata)
+        simulate_mongo_update(env, base)
+        return cat_id
+
+    def test_demarrer_verification_basic(self, env):
+        seed_document(env, category_id=None)
+        r = DocumentService().demarrer_verification(VALID_ID, initiated_by="user-1")
+        assert r["statut_verification"] == "en_cours" and r["categorie"] == "libre"
+
+    def test_demarrer_verification_with_category(self, env):
+        self._cat_doc(env, {})
+        r = DocumentService().demarrer_verification(VALID_ID, initiated_by="user-1")
+        assert r["champs_obligatoires"] == ["numero"]
+
+    def test_verify_no_category_complet_and_global_statut_unchanged(self, env):
+        base = seed_document(env, category_id=None, metadata={"numero": "F-1"})
+        simulate_mongo_update(env, base)
+        r = DocumentService().verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False)
+        assert r.verifie is True and r.statut_verification == "complet" and r.statut == "actif"
+        sets = env.docs.update_one.call_args.args[1]["$set"]
+        assert "statut" not in sets and sets["statut_verification"] == "complet"
+
+    def test_verify_missing_obligatory_is_incomplet(self, env):
+        self._cat_doc(env, {})
+        r = DocumentService().verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False)
+        assert r.verifie is False and r.statut_verification == "incomplet"
+        assert any("numero" in m for m in r.champs_manquants) and r.completeness_percent == 0.0
+
+    def test_verify_invalid_type_only_is_corrige(self, env):
+        self._cat_doc(env, {"numero": "F-1", "montant": "beaucoup"})
+        r = DocumentService().verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False)
+        assert r.statut_verification == "corrige" and r.champs_manquants == []
+        assert any("montant" in m for m in r.champs_invalides)
+
+    def test_zero_and_false_are_valid_values(self, env):
+        self._cat_doc(env, {"numero": "F-1", "montant": 0, "archivée": False})
+        r = DocumentService().verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False)
+        assert r.statut_verification == "complet" and "montant" in r.champs_ok and "archivée" in r.champs_ok
+
+    def test_corriger_success_records_history_with_auth_user(self, env):
+        self._cat_doc(env, {})
+        r = DocumentService().corriger_champ_obligatoire(VALID_ID, "numero", "F-42", corrected_by="user-1")
+        assert r.success and r.changed and r.previous_value is None and r.statut_verification == "non_verifie"
+        track = env.db["document_verification_tracks"].insert_one.call_args.args[0]
+        assert track["changed_by"] == "user-1" and track["new_value"] == "F-42" and track["field_name"] == "numero"
+        sets = env.docs.update_one.call_args_list[-1].args[1]["$set"]
+        assert sets["metadata"]["numero"] == "F-42"
+
+    def test_corriger_unknown_field_no_modification(self, env):
+        self._cat_doc(env, {})
+        with pytest.raises(DocumentFieldInvalidError):
+            DocumentService().corriger_champ_obligatoire(VALID_ID, "inconnu", "x", corrected_by="user-1")
+        env.docs.update_one.assert_not_called()
+
+    def test_corriger_bool_as_nombre_rejected_no_modification(self, env):
+        self._cat_doc(env, {"numero": "F-1"})
+        with pytest.raises(DocumentFieldInvalidError):
+            DocumentService().corriger_champ_obligatoire(VALID_ID, "montant", True, corrected_by="user-1")
+        env.docs.update_one.assert_not_called()
+
+    def test_corriger_zero_and_false_accepted(self, env):
+        self._cat_doc(env, {"numero": "F-1"})
+        s = DocumentService()
+        assert s.corriger_champ_obligatoire(VALID_ID, "montant", 0, corrected_by="user-1").value == 0
+        assert s.corriger_champ_obligatoire(VALID_ID, "archivée", False, corrected_by="user-1").value is False
+
+    def test_corriger_no_change_no_history(self, env):
+        self._cat_doc(env, {"numero": "F-1"})
+        r = DocumentService().corriger_champ_obligatoire(VALID_ID, "numero", "F-1", corrected_by="user-1")
+        assert r.changed is False
+        env.docs.update_one.assert_not_called()
+        env.db["document_verification_tracks"].insert_one.assert_not_called()
+
+    def test_corriger_deleted_document_rejected(self, env):
+        base = seed_document(env, statut="supprime", metadata={})
+        with pytest.raises(DocumentNotFoundError):
+            DocumentService().corriger_champ_obligatoire(VALID_ID, "numero", "F-1", corrected_by="admin-1", viewer_id="admin-1", is_admin=True)
+
+    def test_corriger_other_user_document_is_404(self, env):
+        self._cat_doc(env, {})
+        with pytest.raises(DocumentNotFoundError):
+            DocumentService().corriger_champ_obligatoire(VALID_ID, "numero", "F-1", corrected_by="ged-002", viewer_id="ged-002")
+
+    def test_verify_unknown_document_404(self, env):
+        env.docs.find_one.return_value = None
+        with pytest.raises(DocumentNotFoundError):
+            DocumentService().verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False)
+
+    def test_track_verification_change_structure(self, env):
+        seed_document(env)
+        DocumentService()._track_verification_change(VALID_ID, "numero", None, "F-42", "user-1")
+        track = env.db["document_verification_tracks"].insert_one.call_args.args[0]
+        assert track["field_name"] == "numero" and track["old_value"] is None and "date_creation" in track
+
+    def test_correction_resets_then_reverification_complet(self, env):
+        self._cat_doc(env, {"numero": "F-1"})
+        s = DocumentService()
+        assert s.verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False).statut_verification == "complet"
+        s.corriger_champ_obligatoire(VALID_ID, "numero", "F-99", corrected_by="user-1")
+        assert s.get_verification_status(VALID_ID, viewer_id="user-1").statut_verification == "non_verifie"
+        assert s.verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False).statut_verification == "complet"

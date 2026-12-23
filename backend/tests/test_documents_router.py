@@ -9,6 +9,9 @@ from fastapi import status
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.modules.auth.dependencies import get_user_dao, get_compte_dao
+from app.modules.users.dao import UserDAO
+from app.modules.comptes.dao import CompteDAO
 from app.modules.categories.exceptions import CategoryNotFoundError
 from app.modules.documents.exceptions import (
     DocumentNotFoundError,
@@ -163,6 +166,13 @@ class TestUpload:
 
     @patch("app.modules.documents.router.DocumentService")
     def test_unauthenticated_returns_401(self, mock_service_cls):
+        app.dependency_overrides[get_user_dao] = lambda: MagicMock(
+            spec=UserDAO
+        )
+        app.dependency_overrides[get_compte_dao] = lambda: MagicMock(
+            spec=CompteDAO
+        )
+
         response = client.post(
             "/api/v1/documents/upload",
             files=upload_files(),
@@ -170,6 +180,7 @@ class TestUpload:
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
         mock_service_cls.assert_not_called()
+        app.dependency_overrides.clear()
 
     @patch("app.modules.permissions.dependencies.has_permission")
     @patch("app.modules.documents.router.DocumentService")
@@ -330,10 +341,18 @@ class TestList:
 
     @patch("app.modules.documents.router.DocumentService")
     def test_unauthenticated_returns_401(self, mock_service_cls):
+        app.dependency_overrides[get_user_dao] = lambda: MagicMock(
+            spec=UserDAO
+        )
+        app.dependency_overrides[get_compte_dao] = lambda: MagicMock(
+            spec=CompteDAO
+        )
+
         response = client.get("/api/v1/documents")
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
         mock_service_cls.assert_not_called()
+        app.dependency_overrides.clear()
 
 
 # ---------------------------------------------------------------------------

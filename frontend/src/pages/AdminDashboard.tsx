@@ -1,16 +1,31 @@
-/** Page d'administration temporaire pour les ADMIN */
+/** Tableau de bord administrateur : accès rapides + statistiques réelles. */
 
+import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import { DashboardLink } from '../components/DashboardLink';
+import { Icon } from '../components/Icon';
+import { WorkspaceHeader } from '../components/WorkspaceHeader';
+import { apiClient } from '../api/client';
 
 export function AdminDashboard() {
-  const { user, logout } = useAuth();
-  const navigate = useNavigate();
+  const { user, hasPermission } = useAuth();
+  const [stats, setStats] = useState<{ users: number | null; documents: number | null }>({ users: null, documents: null });
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
-  };
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [users, documents] = await Promise.all([
+          apiClient.listUsers(1, 1),
+          apiClient.listDocuments(1, 1),
+        ]);
+        if (!cancelled) setStats({ users: users.total, documents: documents.total });
+      } catch {
+        /* Statistiques indisponibles : affichage « — » conservé. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   if (!user) {
     return null;
@@ -18,89 +33,31 @@ export function AdminDashboard() {
 
   return (
     <div className="admin-dashboard">
-      <header className="dashboard-header">
-        <div className="header-content">
-          <h1>Espace Administrateur</h1>
-          <div className="user-info">
-            <span>{user.prenom} {user.nom} ({user.email})</span>
-            <span className="role-badge role-admin">ADMIN</span>
-            <button onClick={handleLogout} className="btn btn-secondary">
-              Déconnexion
-            </button>
-          </div>
-        </div>
-      </header>
-
+      <WorkspaceHeader title="Espace Administrateur" />
       <main className="dashboard-content">
-        <section className="dashboard-section">
-          <h2>Gestion des utilisateurs</h2>
-          <p className="coming-soon">Interface de gestion des utilisateurs à venir</p>
-          <div className="action-buttons">
-            <button className="btn btn-primary" disabled>Créer un utilisateur</button>
-            <button
-              className="btn btn-secondary"
-              onClick={() => navigate('/admin/users')}
-            >
-              Lister les utilisateurs
-            </button>
+        <dl className="stats-grid" aria-label="Statistiques">
+          <div className="stat-card">
+            <dt><span className="tile-icon"><Icon name="users" /></span> Utilisateurs</dt>
+            <dd className="stat-value">{stats.users ?? '—'}</dd>
           </div>
-        </section>
-
-        <section className="dashboard-section">
-          <h2>Gestion des catégories</h2>
-          <p className="coming-soon">
-            Catégories de documents et leurs champs dynamiques
-          </p>
-          <div className="action-buttons">
-            <button
-              className="btn btn-primary"
-              onClick={() => navigate('/admin/categories')}
-            >
-              Gérer les catégories
-            </button>
+          <div className="stat-card">
+            <dt><span className="tile-icon"><Icon name="file" /></span> Documents</dt>
+            <dd className="stat-value">{stats.documents ?? '—'}</dd>
           </div>
-        </section>
+        </dl>
 
-        <section className="dashboard-section">
-          <h2>Gestion des documents</h2>
-          <p className="coming-soon">
-            Documents de la GED : upload, versions et téléchargements
-          </p>
-          <div className="action-buttons">
-            <button
-              className="btn btn-primary"
-              onClick={() => navigate('/admin/documents')}
-            >
-              Gérer les documents
-            </button>
-          </div>
-        </section>
-
-        <section className="dashboard-section">
-          <h2>Gestion des comptes</h2>
-          <p className="coming-soon">Interface de gestion des comptes à venir</p>
-          <div className="action-buttons">
-            <button className="btn btn-primary" disabled>Activer un compte</button>
-            <button className="btn btn-secondary" disabled>Désactiver un compte</button>
-            <button className="btn btn-warning" disabled>Réinitialiser mot de passe</button>
-          </div>
-        </section>
-
-        <section className="dashboard-section">
-          <h2>Statistiques système</h2>
-          <div className="stats-grid">
-            <div className="stat-card">
-              <h3>Utilisateurs totaux</h3>
-              <p className="stat-value">—</p>
-            </div>
-            <div className="stat-card">
-              <h3>Administrateurs actifs</h3>
-              <p className="stat-value">—</p>
-            </div>
-            <div className="stat-card">
-              <h3>Comptes actifs</h3>
-              <p className="stat-value">—</p>
-            </div>
+        <section className="workspace-section" aria-labelledby="sections-title">
+          <h2 id="sections-title">Accès rapides</h2>
+          <div className="nav-cards">
+            {hasPermission('documents:read') && <DashboardLink to="/admin/documents" icon="file" title="Documents"
+              description="Ajouter des fichiers, suivre leurs versions et vérifier leurs métadonnées."
+              action="Ouvrir les documents" />}
+            {hasPermission('categories:write') && <DashboardLink to="/admin/categories" icon="folder" title="Catégories"
+              description="Organiser les documents et définir les champs de chaque catégorie."
+              action="Gérer les catégories" />}
+            <DashboardLink to="/admin/users" icon="users" title="Utilisateurs et comptes"
+              description="Créer des comptes, gérer les accès et réinitialiser les mots de passe."
+              action="Gérer les utilisateurs" />
           </div>
         </section>
       </main>
