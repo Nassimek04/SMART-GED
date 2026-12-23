@@ -67,6 +67,62 @@ class AnalysisDAO:
             {"document_id": oid, "version": int(version)}
         )
 
+    def claim_run(
+        self, document_id: Any, version: int, run_id: str
+    ) -> bool:
+        """Réserve atomiquement un run d'analyse pour une décision humaine.
+
+        Compare-and-swap sur ``(document_id, version, analysis_run_id)``
+        avec garde ``_suggestion_claimed_run != run_id`` : un seul
+        décideur gagne, un rejeu ou un run supersédé ne matche rien.
+        """
+        from datetime import datetime, timezone
+
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return False
+        result = self.collection.update_one(
+            {
+                "document_id": oid,
+                "version": int(version),
+                "analysis_run_id": run_id,
+                "_suggestion_claimed_run": {"$ne": run_id},
+            },
+            {
+                "$set": {
+                    "_suggestion_claimed_run": run_id,
+                    "_suggestion_claimed_at": datetime.now(timezone.utc),
+                }
+            },
+        )
+        return getattr(result, "matched_count", 1) > 0
+
+    def release_claim(self, document_id: Any, version: int, run_id: str) -> bool:
+        """Libère la réservation d'un run (rollback si application échouée).
+
+        Utilisé quand l'application échoue car une analyse plus récente
+        a supersédé le run : on nettoie le drapeau pour ne pas bloquer
+        de futures décisions légitimes sur le bon run.
+        """
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return False
+        result = self.collection.update_one(
+            {
+                "document_id": oid,
+                "version": int(version),
+                "analysis_run_id": run_id,
+                "_suggestion_claimed_run": run_id,
+            },
+            {
+                "$unset": {
+                    "_suggestion_claimed_run": "",
+                    "_suggestion_claimed_at": "",
+                }
+            },
+        )
+        return getattr(result, "matched_count", 1) > 0
+
     def count(
         self, document_id: Any = None, version: Optional[int] = None
     ) -> int:

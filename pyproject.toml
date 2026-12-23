@@ -29,6 +29,7 @@ dependencies = [
     "Pillow>=10.0.0",
     "pytesseract>=0.3.10",
     "numpy>=1.26",  # prétraitement OCR : profil de projection / Otsu
+    "groq>=0.18.0",  # analyse LLM (provider primaire, fallback déterministe)
 ]
 
 [tool.setuptools.packages.find]

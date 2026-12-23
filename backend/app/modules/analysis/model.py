@@ -98,6 +98,19 @@ class DocumentAnalysis:
     date_creation: datetime
     date_modification: datetime
     date_analyse: Optional[datetime]
+    # Attribution du provider (Groq vs déterministe) — additif, rétrocompatible.
+    provider: Optional[str] = None
+    model_id: Optional[str] = None
+    analysis_outcome: Optional[str] = None  # success | failed | fallback
+    fallback_reason: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    evidence: dict[str, Any] = field(default_factory=dict)
+    analysis_run_id: Optional[str] = None
+    suggestion_sources: dict[str, Any] = field(default_factory=dict)
+    disagreements: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_mongo(
@@ -139,4 +152,16 @@ class DocumentAnalysis:
             date_creation=doc.get("date_creation"),
             date_modification=doc.get("date_modification"),
             date_analyse=doc.get("date_analyse"),
+            provider=doc.get("provider"),
+            model_id=doc.get("model_id"),
+            analysis_outcome=doc.get("analysis_outcome"),
+            fallback_reason=doc.get("fallback_reason"),
+            duration_seconds=doc.get("duration_seconds"),
+            prompt_tokens=doc.get("prompt_tokens"),
+            completion_tokens=doc.get("completion_tokens"),
+            total_tokens=doc.get("total_tokens"),
+            evidence=dict(doc.get("evidence") or {}),
+            analysis_run_id=doc.get("analysis_run_id"),
+            suggestion_sources=dict(doc.get("suggestion_sources") or {}),
+            disagreements=list(doc.get("disagreements") or []),
         )

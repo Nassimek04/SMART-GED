@@ -68,6 +68,7 @@ class HistoryAction(str, Enum):
     STATUS_CHANGED = "status_changed"
     DELETED = "deleted"
     SUGGESTION_APPLIED = "suggestion_applied"
+    SUGGESTION_REJECTED = "suggestion_rejected"
     VALIDATED = "validated"  # réservé Member 2 — émission interdite ici
 
 

@@ -66,6 +66,18 @@ class DocumentAnalysisResponse(BaseModel):
     date_creation: datetime
     date_modification: datetime
     date_analyse: Optional[datetime] = None
+    provider: Optional[str] = None
+    model_id: Optional[str] = None
+    analysis_outcome: Optional[str] = None
+    fallback_reason: Optional[str] = None
+    duration_seconds: Optional[float] = None
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    analysis_run_id: Optional[str] = None
+    suggestion_sources: dict[str, Any] = Field(default_factory=dict)
+    disagreements: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AnalysisRunRequest(BaseModel):
@@ -86,6 +98,20 @@ class ApplySuggestionRequest(BaseModel):
     apply_category: bool = True
     apply_metadata: bool = True
     overwrite: bool = False
+    expected_run_id: Optional[str] = Field(
+        default=None,
+        description="Run d'analyse attendu ; 409 si la suggestion est périmée",
+    )
+
+
+class RejectSuggestionRequest(BaseModel):
+    """Rejet explicite d'une suggestion (décision humaine tracée)."""
+
+    expected_run_id: Optional[str] = Field(
+        default=None,
+        description="Run d'analyse attendu ; 409 si la suggestion est périmée",
+    )
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class ApplySuggestionResponse(BaseModel):
