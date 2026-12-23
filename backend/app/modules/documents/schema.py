@@ -36,6 +36,12 @@ class DocumentResponse(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     statut: str
     statut_verification: Optional[str] = None
+    # Validation définitive (Member 2) : les documents antérieurs sans
+    # champ sont exposés comme "pending" (rétrocompatible).
+    validation_status: str = "pending"
+    validated_by: Optional[str] = None
+    validated_at: Optional[datetime] = None
+    rejection_reason: Optional[str] = None
     current_version: int
     date_creation: datetime
     date_modification: datetime
@@ -53,6 +59,46 @@ class PaginatedDocuments(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class SearchDocumentItem(DocumentResponse):
+    """Document d'un résultat de recherche, avec un extrait court.
+
+    ``extrait`` est un fragment (~160 caractères) autour de la
+    correspondance ; jamais le texte complet.
+    """
+
+    extrait: Optional[str] = None
+
+
+class PaginatedSearchDocuments(BaseModel):
+    """Résultat paginé de la recherche avancée."""
+
+    items: list[SearchDocumentItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class ValidationResponse(BaseModel):
+    """État de validation définitive après une opération Member 2.
+
+    ``changed=False`` signifie que l'état cible était déjà atteint
+    (idempotent : aucune écriture, aucun événement d'historique).
+    """
+
+    document_id: str
+    validation_status: str
+    validated_by: Optional[str] = None
+    validated_at: Optional[datetime] = None
+    rejection_reason: Optional[str] = None
+    changed: bool = True
+
+
+class RejectDocumentRequest(BaseModel):
+    """Motif de rejet (obligatoire, 422 si absent ou vide)."""
+
+    motif: str = Field(min_length=1, max_length=1000)
 
 
 class VerificationResultResponse(BaseModel):
@@ -130,6 +176,15 @@ class HistoryEventResponse(BaseModel):
     human_decision: Optional[str] = None
     extras: dict[str, Any] = Field(default_factory=dict)
     date_creation: datetime
+
+
+class PaginatedHistory(BaseModel):
+    """Événements de traçabilité paginés (du plus récent au plus ancien)."""
+
+    items: list[HistoryEventResponse]
+    total: int
+    page: int
+    page_size: int
 
 
 class DocumentUpdate(BaseModel):

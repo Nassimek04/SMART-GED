@@ -1,6 +1,7 @@
 """Routes pour la gestion des documents (upload, download, versions)."""
 
 import json
+from datetime import date
 from typing import Annotated, Optional
 
 from fastapi import (
@@ -23,6 +24,7 @@ from app.modules.documents.exceptions import (
     DocumentNotFoundError,
     DocumentVerificationError,
     DocumentValidationError,
+    DocumentValidationConflictError,
     DocumentVersionNotFoundError,
     FileTooLargeError,
     GridFSOperationError,
@@ -38,6 +40,10 @@ from app.modules.documents.schema import (
     DocumentUpdate,
     DocumentVersionResponse,
     PaginatedDocuments,
+    PaginatedHistory,
+    PaginatedSearchDocuments,
+    RejectDocumentRequest,
+    ValidationResponse,
     VerificationResultResponse,
     VerificationStatusResponse,
 )
@@ -88,7 +94,14 @@ def handle_document_error(e: Exception) -> HTTPException:
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(e),
         )
-    if isinstance(e, (VersionConflictError, DuplicateKeyError)):
+    if isinstance(
+        e,
+        (
+            VersionConflictError,
+            DocumentValidationConflictError,
+            DuplicateKeyError,
+        ),
+    ):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(e)
         )
@@ -249,6 +262,106 @@ def list_documents(
             category_id=category_id or None,
             owner_id=scope_owner,
             include_deleted=include_deleted and admin,
+            viewer_id=current_user.id,
+            is_admin=admin,
+        )
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+@router.get(
+    "/search",
+    response_model=PaginatedSearchDocuments,
+    summary="Recherche avancée paginée",
+)
+def search_documents(
+    page: Annotated[int, Field(ge=1, description="Numéro de page")] = 1,
+    page_size: Annotated[
+        int, Field(ge=1, le=100, description="Taille de page")
+    ] = 20,
+    q: Annotated[
+        Optional[str],
+        Field(
+            max_length=100,
+            description="Titre, description, fichier, métadonnées, "
+            "texte extrait, résumé, mots-clés, entités",
+        ),
+    ] = None,
+    category_id: Annotated[
+        Optional[str], Field(max_length=64, description="Filtre catégorie")
+    ] = None,
+    statut: Annotated[
+        Optional[str],
+        Field(max_length=10, description="actif | supprime | tous (ADMIN)"),
+    ] = None,
+    statut_validation: Annotated[
+        Optional[str],
+        Field(
+            max_length=20,
+            description="pending | validated | rejected",
+        ),
+    ] = None,
+    statut_analyse: Annotated[
+        Optional[str],
+        Field(
+            max_length=20,
+            description="pending | processing | completed | partial | failed",
+        ),
+    ] = None,
+    date_debut: Annotated[
+        Optional[date], Field(description="Création à partir de (UTC)")
+    ] = None,
+    date_fin: Annotated[
+        Optional[date], Field(description="Création jusqu'à (inclusive)")
+    ] = None,
+    owner_id: Annotated[
+        Optional[str],
+        Field(max_length=64, description="Filtre propriétaire (ADMIN)"),
+    ] = None,
+    sort: Annotated[
+        Optional[str],
+        Field(max_length=20, description="date_creation | titre"),
+    ] = "date_creation",
+    order: Annotated[
+        Optional[str], Field(max_length=4, description="asc | desc")
+    ] = None,
+    current_user: User = Depends(
+        require_permission("documents:read")
+    ),
+) -> PaginatedSearchDocuments:
+    """Recherche avancée (Membre 2), sans casser la liste existante.
+
+    - **q** : pertinent sur titre, description, nom de fichier,
+      métadonnées, texte extrait / résumé / mots-clés / entités de
+      l'analyse de la version courante ; tri par pertinence
+      déterministe, sinon date décroissante (ou ``sort=titre``).
+    - **GED_USER** : uniquement ses propres documents actifs
+      (``owner_id``, ``statut`` et dates restent applicables à son
+      périmètre) ; **ADMIN** : global, filtre propriétaire possible,
+      supprimés inclus seulement avec ``statut`` explicite.
+    - **statut_validation** : les documents antérieurs sans champ sont
+      « pending » (compatibilité ascendante).
+    """
+    admin = _is_admin(current_user)
+    scope_owner = (
+        owner_id if admin and owner_id
+        else (None if admin else current_user.id)
+    )
+    service = DocumentService()
+    try:
+        return service.search_documents(
+            page=page,
+            page_size=page_size,
+            q=q,
+            category_id=category_id or None,
+            statut=statut or None,
+            statut_validation=statut_validation or None,
+            statut_analyse=statut_analyse or None,
+            date_debut=date_debut,
+            date_fin=date_fin,
+            owner_id=scope_owner,
+            sort=sort or "date_creation",
+            order=order or None,
             viewer_id=current_user.id,
             is_admin=admin,
         )
@@ -503,6 +616,152 @@ def delete_document(
         service.delete_document(
             document_id,
             deleted_by=current_user.id,
+            viewer_id=current_user.id,
+            is_admin=_is_admin(current_user),
+        )
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+# ---------------------------------------------------------------------------
+# Historique de traçabilité (Member 2) — lecture seule
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/{document_id}/history",
+    response_model=PaginatedHistory,
+    summary="Historique paginé du document",
+)
+def get_document_history(
+    document_id: str,
+    page: Annotated[int, Field(ge=1, description="Numéro de page")] = 1,
+    page_size: Annotated[
+        int, Field(ge=1, le=100, description="Taille de page")
+    ] = 20,
+    action: Annotated[
+        Optional[str],
+        Field(
+            max_length=40,
+            description="Filtre sur une action du registre d'historique",
+        ),
+    ] = None,
+    date_debut: Annotated[
+        Optional[date], Field(description="Début (UTC, inclusive)")
+    ] = None,
+    date_fin: Annotated[
+        Optional[date], Field(description="Fin (UTC, inclusive)")
+    ] = None,
+    current_user: User = Depends(require_permission("documents:read")),
+) -> PaginatedHistory:
+    """Consultation de la traçabilité d'un document (Membre 2).
+
+    - Source unique : ``document_history_events`` — lecture seule : ni
+      double écriture ni modification des événements existants ; du plus
+      récent au plus ancien (« charger plus » côté client).
+    - Propriétaire : document d'un autre utilisateur → **404** (jamais
+      403) ; **ADMIN** consulte tous les documents.
+    - ``action`` : valeur du registre d'historique (**422** sinon).
+    """
+    service = DocumentService()
+    try:
+        return service.list_history(
+            document_id=document_id,
+            page=page,
+            page_size=page_size,
+            action=action or None,
+            date_debut=date_debut,
+            date_fin=date_fin,
+            viewer_id=current_user.id,
+            is_admin=_is_admin(current_user),
+        )
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+# ---------------------------------------------------------------------------
+# Validation définitive (Member 2) — permission dédiée documents:validate
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/{document_id}/validate",
+    response_model=ValidationResponse,
+    summary="Validation définitive",
+)
+def validate_document(
+    document_id: str,
+    current_user: User = Depends(
+        require_permission("documents:validate")
+    ),
+) -> ValidationResponse:
+    """Valide définitivement un document (Membre 2).
+
+    - **Permission** : ``documents:validate`` (ADMIN sur tout ; GED_USER
+      sur SES documents — un document d'autrui répond 404).
+    - **Gardes** : vérification Member 1 non terminée → **409** ; champs
+      obligatoires invalides → **422** ; document supprimé → **409**.
+    - **Idempotent** : revalider ne crée aucun doublon d'historique
+      (``changed=false``).
+    """
+    service = DocumentService()
+    try:
+        return service.validate_document(
+            document_id=document_id,
+            validated_by=current_user.id,
+            viewer_id=current_user.id,
+            is_admin=_is_admin(current_user),
+        )
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+@router.post(
+    "/{document_id}/reject",
+    response_model=ValidationResponse,
+    summary="Rejet avec motif",
+)
+def reject_document(
+    document_id: str,
+    payload: RejectDocumentRequest,
+    current_user: User = Depends(
+        require_permission("documents:validate")
+    ),
+) -> ValidationResponse:
+    """Rejette un document avec un motif obligatoire (Membre 2).
+
+    ``motif`` requis : **422** si absent, vide ou trop long.
+    """
+    service = DocumentService()
+    try:
+        return service.reject_document(
+            document_id=document_id,
+            motif=payload.motif,
+            rejected_by=current_user.id,
+            viewer_id=current_user.id,
+            is_admin=_is_admin(current_user),
+        )
+    except Exception as e:
+        raise handle_document_error(e)
+
+
+@router.post(
+    "/{document_id}/reopen",
+    response_model=ValidationResponse,
+    summary="Réouverture d'une validation",
+)
+def reopen_document(
+    document_id: str,
+    current_user: User = Depends(
+        require_permission("documents:validate")
+    ),
+) -> ValidationResponse:
+    """Rouvre un document validé ou rejeté (retour à « pending »)."""
+    service = DocumentService()
+    try:
+        return service.reopen_document(
+            document_id=document_id,
+            reopened_by=current_user.id,
             viewer_id=current_user.id,
             is_admin=_is_admin(current_user),
         )

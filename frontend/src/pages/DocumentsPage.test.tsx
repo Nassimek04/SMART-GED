@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { DocumentsPage } from './DocumentsPage';
@@ -10,6 +10,12 @@ import { apiClient, ApiError } from '../api/client';
 vi.mock('../api/client', () => ({
   apiClient: {
     listDocuments: vi.fn(),
+    searchDocuments: vi.fn(),
+    getDocumentHistory: vi.fn(),
+    validateDocument: vi.fn(),
+    rejectDocument: vi.fn(),
+    reopenDocument: vi.fn(),
+    getDashboardStats: vi.fn(),
     getDocument: vi.fn(),
     uploadDocument: vi.fn(),
     updateDocument: vi.fn(),
@@ -61,6 +67,7 @@ const ALL_PERMISSIONS = [
   'documents:read',
   'documents:write',
   'documents:delete',
+  'documents:validate',
 ];
 
 const createAuthContext = (
@@ -102,6 +109,10 @@ function makeDocument(overrides: Record<string, unknown> = {}) {
     owner_id: 'ged-001',
     metadata: {},
     statut: 'actif',
+    validation_status: 'pending',
+    validated_by: null,
+    validated_at: null,
+    rejection_reason: null,
     current_version: 1,
     date_creation: '2024-01-01T00:00:00Z',
     date_modification: '2024-01-02T00:00:00Z',
@@ -248,11 +259,14 @@ function mockList(
   documents: unknown[],
   categories: unknown[] = []
 ) {
-  (apiClient.listDocuments as ReturnType<typeof vi.fn>).mockResolvedValue(
+  (apiClient.searchDocuments as ReturnType<typeof vi.fn>).mockResolvedValue(
     makePaginated(documents)
   );
   (apiClient.listCategories as ReturnType<typeof vi.fn>).mockResolvedValue(
     makePaginated(categories)
+  );
+  (apiClient.getDocumentHistory as ReturnType<typeof vi.fn>).mockResolvedValue(
+    { items: [], total: 0, page: 1, page_size: 20 }
   );
 }
 
@@ -262,7 +276,7 @@ describe('DocumentsPage', () => {
   });
 
   test('should show loading state while loading documents', () => {
-    (apiClient.listDocuments as ReturnType<typeof vi.fn>).mockImplementation(
+    (apiClient.searchDocuments as ReturnType<typeof vi.fn>).mockImplementation(
       () => new Promise(() => {})
     );
     (apiClient.listCategories as ReturnType<typeof vi.fn>).mockResolvedValue(
@@ -283,10 +297,10 @@ describe('DocumentsPage', () => {
       expect(screen.getByText('Facture fournisseur')).toBeInTheDocument();
     });
     expect(screen.queryByText('Chargement...')).not.toBeInTheDocument();
-    expect(apiClient.listDocuments).toHaveBeenCalledWith(
+    expect(apiClient.searchDocuments).toHaveBeenCalledWith(
       1,
       20,
-      expect.objectContaining({})
+      expect.objectContaining({ sort: 'date_creation', order: 'desc' })
     );
     expect(screen.getByText('v1')).toBeInTheDocument();
     expect(screen.getByText('2.0 Ko')).toBeInTheDocument();
@@ -303,7 +317,7 @@ describe('DocumentsPage', () => {
   });
 
   test('should display API error banner on load failure', async () => {
-    (apiClient.listDocuments as ReturnType<typeof vi.fn>).mockRejectedValue(
+    (apiClient.searchDocuments as ReturnType<typeof vi.fn>).mockRejectedValue(
       new ApiError(500, 'Erreur interne.')
     );
     (apiClient.listCategories as ReturnType<typeof vi.fn>).mockResolvedValue(
@@ -964,5 +978,540 @@ describe('DocumentsPage', () => {
         screen.getByRole('dialog', { name: /facture fournisseur/i })
       ).queryByRole('button', { name: /^analyser$/i })
     ).not.toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Member 2 : recherche avancée, validation définitive, traçabilité
+// ---------------------------------------------------------------------------
+
+function makeHistoryEvent(overrides: Record<string, unknown> = {}) {
+  return {
+    event_id: 'evt-1',
+    document_id: 'doc-1',
+    document_version: 1,
+    actor_id: 'ged-001',
+    action: 'validated',
+    field_name: null,
+    previous_value: 'pending',
+    new_value: 'validated',
+    changes: {
+      validation_status: { previous: 'pending', new: 'validated' },
+    },
+    outcome: 'success',
+    provider: 'manual',
+    model_id: null,
+    analysis_outcome: null,
+    confidence: null,
+    suggestion_id: null,
+    human_decision: null,
+    extras: { resultat: 'validated' },
+    date_creation: '2024-03-06T09:00:00Z',
+    ...overrides,
+  };
+}
+
+function makeHistoryPage(
+  items: unknown[],
+  page = 1,
+  total = items.length
+) {
+  return { items, total, page, page_size: 20 };
+}
+
+function makeValidationResponse(overrides: Record<string, unknown> = {}) {
+  return {
+    document_id: 'doc-1',
+    validation_status: 'validated',
+    validated_by: 'ged-001',
+    validated_at: '2024-03-06T09:00:00Z',
+    rejection_reason: null,
+    changed: true,
+    ...overrides,
+  };
+}
+
+function lastSearchOptions() {
+  const calls = (apiClient.searchDocuments as ReturnType<typeof vi.fn>).mock
+    .calls;
+  return calls[calls.length - 1][2] as Record<string, unknown>;
+}
+
+describe('DocumentsPage Member 2 — filtres avancés', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('applies validation, analysis, dates and sort filters', async () => {
+    mockList([makeDocument()], [makeCategory()]);
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Facture fournisseur')).toBeInTheDocument();
+    });
+
+    await userEventInstance.selectOptions(
+      screen.getByLabelText(/statut de validation/i),
+      'validated'
+    );
+    await userEventInstance.selectOptions(
+      screen.getByLabelText(/statut d’analyse/i),
+      'completed'
+    );
+    await userEventInstance.selectOptions(
+      screen.getByLabelText(/^tri$/i),
+      'titre_asc'
+    );
+    fireEvent.change(screen.getByLabelText(/créés à partir du/i), {
+      target: { value: '2024-01-01' },
+    });
+    fireEvent.change(screen.getByLabelText(/créés jusqu’au/i), {
+      target: { value: '2024-01-31' },
+    });
+
+    await waitFor(() => {
+      expect(lastSearchOptions()).toEqual(
+        expect.objectContaining({
+          statut_validation: 'validated',
+          statut_analyse: 'completed',
+          date_debut: '2024-01-01',
+          date_fin: '2024-01-31',
+          sort: 'titre',
+          order: 'asc',
+        })
+      );
+    });
+  });
+
+  test('admin can filter deleted documents, then reset all filters', async () => {
+    mockList([makeDocument()]);
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Facture fournisseur')).toBeInTheDocument();
+    });
+
+    await userEventInstance.selectOptions(
+      screen.getByLabelText(/^statut$/i),
+      'supprime'
+    );
+    await waitFor(() => {
+      expect(lastSearchOptions()).toEqual(
+        expect.objectContaining({ statut: 'supprime' })
+      );
+    });
+
+    await userEventInstance.selectOptions(
+      screen.getByLabelText(/statut de validation/i),
+      'rejected'
+    );
+    await userEventInstance.click(
+      screen.getByRole('button', { name: /réinitialiser les filtres/i })
+    );
+
+    await waitFor(() => {
+      expect(lastSearchOptions()).toEqual(
+        expect.objectContaining({
+          statut: undefined,
+          statut_validation: undefined,
+          statut_analyse: undefined,
+          date_debut: undefined,
+          date_fin: undefined,
+          sort: 'date_creation',
+          order: 'desc',
+        })
+      );
+    });
+    expect(
+      (screen.getByLabelText(/statut de validation/i) as HTMLSelectElement)
+        .value
+    ).toBe('');
+  });
+
+  test('submitting the search box sends q', async () => {
+    mockList([makeDocument()]);
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText('Facture fournisseur')).toBeInTheDocument();
+    });
+
+    await userEventInstance.type(
+      screen.getByLabelText(/rechercher/i),
+      '  facture fournisseur  '
+    );
+    await userEventInstance.click(
+      screen.getByRole('button', { name: /^rechercher$/i })
+    );
+
+    await waitFor(() => {
+      expect(lastSearchOptions()).toEqual(
+        expect.objectContaining({ q: 'facture fournisseur' })
+      );
+    });
+  });
+
+  test('ged user does not see the global statut filter', async () => {
+    mockList([makeDocument()]);
+    const gedAuth = {
+      ...createAuthContext(
+        ['documents:read', 'documents:validate'],
+        permission =>
+          ['documents:read', 'documents:validate'].includes(permission)
+      ),
+      user: { ...mockAdmin, id: 'ged-001', role: 'GED_USER' as const },
+    };
+    renderPage(gedAuth as ReturnType<typeof createAuthContext>);
+
+    await waitFor(() => {
+      expect(screen.getByText('Facture fournisseur')).toBeInTheDocument();
+    });
+
+    expect(screen.queryByLabelText(/^statut$/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByLabelText(/statut de validation/i)
+    ).toBeInTheDocument();
+  });
+});
+
+describe('DocumentsPage Member 2 — validation définitive', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('validate flow updates the badge', async () => {
+    mockList([makeDocument()]);
+    (apiClient.validateDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeValidationResponse()
+    );
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    expect(within(dialog).getByText('En attente')).toBeInTheDocument();
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^valider$/i })
+    );
+
+    const confirmDialog = screen.getByRole('dialog', {
+      name: /valider le document/i,
+    });
+    await userEventInstance.click(
+      within(confirmDialog).getByRole('button', {
+        name: /valider définitivement/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(apiClient.validateDocument).toHaveBeenCalledWith('doc-1');
+    });
+    expect(screen.getByText('Document validé')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(dialog).getByText('Validé')).toBeInTheDocument();
+    });
+  });
+
+  test('reject flow requires and forwards the trimmed motif', async () => {
+    mockList([makeDocument()]);
+    (apiClient.rejectDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeValidationResponse({
+        validation_status: 'rejected',
+        rejection_reason: 'Pièce illisible',
+      })
+    );
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^rejeter$/i })
+    );
+    const rejectDialog = screen.getByRole('dialog', {
+      name: /rejeter le document/i,
+    });
+    await userEventInstance.type(
+      within(rejectDialog).getByLabelText(/motif du rejet/i),
+      '  Pièce illisible  '
+    );
+    await userEventInstance.click(
+      within(rejectDialog).getByRole('button', { name: /^rejeter$/i })
+    );
+
+    await waitFor(() => {
+      expect(apiClient.rejectDocument).toHaveBeenCalledWith(
+        'doc-1',
+        'Pièce illisible'
+      );
+    });
+    expect(screen.getByText('Document rejeté')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(dialog).getByText('Rejeté')).toBeInTheDocument();
+    });
+  });
+
+  test('reject with an empty motif does not call the API', async () => {
+    mockList([makeDocument()]);
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^rejeter$/i })
+    );
+    const rejectDialog = screen.getByRole('dialog', {
+      name: /rejeter le document/i,
+    });
+    await userEventInstance.click(
+      within(rejectDialog).getByRole('button', { name: /^rejeter$/i })
+    );
+
+    expect(apiClient.rejectDocument).not.toHaveBeenCalled();
+  });
+
+  test('reopen flow returns the badge to pending', async () => {
+    mockList([
+      makeDocument({
+        validation_status: 'validated',
+        validated_by: 'admin-123',
+        validated_at: '2024-03-06T09:00:00Z',
+      }),
+    ]);
+    (apiClient.reopenDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
+      makeValidationResponse({
+        validation_status: 'pending',
+        validated_by: null,
+        validated_at: null,
+      })
+    );
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    expect(within(dialog).getByText(/validé par admin-123/i)).toBeInTheDocument();
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^rouvrir$/i })
+    );
+    const reopenDialog = screen.getByRole('dialog', {
+      name: /rouvrir la validation/i,
+    });
+    await userEventInstance.click(
+      within(reopenDialog).getByRole('button', { name: /^rouvrir$/i })
+    );
+
+    await waitFor(() => {
+      expect(apiClient.reopenDocument).toHaveBeenCalledWith('doc-1');
+    });
+    expect(screen.getByText('Validation rouverte')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(within(dialog).getByText('En attente')).toBeInTheDocument();
+    });
+  });
+
+  test('rejected document shows its motif and offers validate/reopen', async () => {
+    mockList([
+      makeDocument({
+        validation_status: 'rejected',
+        rejection_reason: 'Montant incohérent',
+      }),
+    ]);
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    expect(
+      within(dialog).getByText(/motif du rejet : montant incohérent/i)
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: /^valider$/i })
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: /^rouvrir$/i })
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: /^rejeter$/i })
+    ).not.toBeInTheDocument();
+  });
+
+  test('validation buttons are hidden without documents:validate', async () => {
+    const auth = createAuthContext(
+      ['documents:read'],
+      permission => permission === 'documents:read'
+    );
+    mockList([makeDocument()]);
+    renderPage(auth);
+    const dialog = await openDocumentDetail();
+
+    expect(
+      within(dialog).getByText(/validation réservée/i)
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: /^valider$/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: /^rejeter$/i })
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: /^rouvrir$/i })
+    ).not.toBeInTheDocument();
+  });
+
+  test('a 409 from the backend is shown in the validation modal', async () => {
+    mockList([makeDocument()]);
+    (
+      apiClient.validateDocument as ReturnType<typeof vi.fn>
+    ).mockRejectedValue(
+      new ApiError(409, 'Vérification non terminée : validation impossible.')
+    );
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^valider$/i })
+    );
+    const confirmDialog = screen.getByRole('dialog', {
+      name: /valider le document/i,
+    });
+    await userEventInstance.click(
+      within(confirmDialog).getByRole('button', {
+        name: /valider définitivement/i,
+      })
+    );
+
+    await waitFor(() => {
+      expect(
+        within(confirmDialog).getByText(/vérification non terminée/i)
+      ).toBeInTheDocument();
+    });
+  });
+});
+
+describe('DocumentsPage Member 2 — traçabilité', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  test('timeline loads page by page with « charger plus »', async () => {
+    mockList([makeDocument()]);
+    (
+      apiClient.listDocumentVersions as ReturnType<typeof vi.fn>
+    ).mockResolvedValue([makeVersion()]);
+    (
+      apiClient.getDocumentHistory as ReturnType<typeof vi.fn>
+    ).mockImplementation((_docId: string, page: number) =>
+      Promise.resolve(
+        page === 1
+          ? makeHistoryPage(
+              [
+                makeHistoryEvent(),
+                makeHistoryEvent({
+                  event_id: 'evt-2',
+                  action: 'status_changed',
+                  previous_value: 'validated',
+                  new_value: 'pending',
+                  changes: null,
+                  extras: { domaine: 'validation', resultat: 'reopened' },
+                  date_creation: '2024-03-07T09:00:00Z',
+                }),
+              ],
+              1,
+              3
+            )
+          : makeHistoryPage(
+              [
+                makeHistoryEvent({
+                  event_id: 'evt-3',
+                  action: 'imported',
+                  previous_value: null,
+                  new_value: null,
+                  changes: null,
+                  extras: {},
+                  date_creation: '2024-01-01T00:00:00Z',
+                }),
+              ],
+              2,
+              3
+            )
+      )
+    );
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^historique$/i })
+    );
+
+    expect(await within(dialog).findByText('Document validé')).toBeInTheDocument();
+    expect(
+      within(dialog).getAllByText(/acteur : ged-001/i).length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      within(dialog).getByText(/validation_status : pending → validated/)
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText('Validation rouverte')).toBeInTheDocument();
+    // Le tableau des versions existant reste présent.
+    expect(
+      await screen.findByRole('grid', { name: /historique des versions/i })
+    ).toBeInTheDocument();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /charger plus/i })
+    );
+
+    await waitFor(() => {
+      expect(within(dialog).getByText('Document importé')).toBeInTheDocument();
+    });
+    expect(apiClient.getDocumentHistory).toHaveBeenCalledWith(
+      'doc-1',
+      1,
+      20
+    );
+    expect(apiClient.getDocumentHistory).toHaveBeenCalledWith(
+      'doc-1',
+      2,
+      20
+    );
+    expect(
+      within(dialog).queryByRole('button', { name: /charger plus/i })
+    ).not.toBeInTheDocument();
+  });
+
+  test('empty history shows an empty state', async () => {
+    mockList([makeDocument()]);
+    (
+      apiClient.listDocumentVersions as ReturnType<typeof vi.fn>
+    ).mockResolvedValue([]);
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^historique$/i })
+    );
+
+    expect(
+      await within(dialog).findByText(/aucun événement d’historique/i)
+    ).toBeInTheDocument();
+  });
+
+  test('history error can be retried', async () => {
+    mockList([makeDocument()]);
+    (
+      apiClient.listDocumentVersions as ReturnType<typeof vi.fn>
+    ).mockResolvedValue([]);
+    (
+      apiClient.getDocumentHistory as ReturnType<typeof vi.fn>
+    )
+      .mockRejectedValueOnce(new ApiError(500, 'Erreur historique.'))
+      .mockResolvedValue(makeHistoryPage([makeHistoryEvent()], 1, 1));
+    renderPage();
+    const dialog = await openDocumentDetail();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^historique$/i })
+    );
+
+    expect(
+      await within(dialog).findByText(/erreur historique/i)
+    ).toBeInTheDocument();
+
+    await userEventInstance.click(
+      within(dialog).getByRole('button', { name: /^réessayer$/i })
+    );
+
+    expect(await within(dialog).findByText('Document validé')).toBeInTheDocument();
   });
 });

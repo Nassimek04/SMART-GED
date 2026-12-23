@@ -18,3 +18,4 @@ class Permission(str, Enum):
     DOCUMENTS_READ = "documents:read"
     DOCUMENTS_WRITE = "documents:write"
     DOCUMENTS_DELETE = "documents:delete"
+    DOCUMENTS_VALIDATE = "documents:validate"

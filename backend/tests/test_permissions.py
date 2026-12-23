@@ -25,12 +25,14 @@ ALL_PERMISSION_VALUES = {
     "documents:read",
     "documents:write",
     "documents:delete",
+    "documents:validate",
 }
 
 GED_USER_PERMISSION_VALUES = [
     "categories:read",
     "documents:delete",
     "documents:read",
+    "documents:validate",
     "documents:write",
 ]
 

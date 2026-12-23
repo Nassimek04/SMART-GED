@@ -118,6 +118,16 @@ STATUT_INCOMPLET = "incomplet"
 STATUT_COMPLET = "complet"
 STATUT_CORRIGE = "corrige"
 
+# Validation définitive (Member 2) : distincte de `statut` (cycle de vie
+# actif/supprime) et de `statut_verification` (complétude Member 1).
+# Les documents antérieurs sans champ valent "pending" (rétrocompatible).
+VALIDATION_PENDING = "pending"
+VALIDATION_VALIDATED = "validated"
+VALIDATION_REJECTED = "rejected"
+VALIDATION_STATUTS = frozenset(
+    {VALIDATION_PENDING, VALIDATION_VALIDATED, VALIDATION_REJECTED}
+)
+
 
 @dataclass
 class Document:
@@ -134,6 +144,10 @@ class Document:
     date_creation: datetime
     date_modification: datetime
     statut_verification: Optional[str] = None
+    validation_status: Optional[str] = None
+    validated_by: Optional[str] = None
+    validated_at: Optional[datetime] = None
+    rejection_reason: Optional[str] = None
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
     deleted_at: Optional[datetime] = None
@@ -153,6 +167,10 @@ class Document:
             metadata=dict(doc.get("metadata") or {}),
             statut=doc.get("statut", STATUT_ACTIF),
             statut_verification=doc.get("statut_verification"),
+            validation_status=doc.get("validation_status"),
+            validated_by=doc.get("validated_by"),
+            validated_at=doc.get("validated_at"),
+            rejection_reason=doc.get("rejection_reason"),
             current_version=int(doc.get("current_version", 1)),
             date_creation=doc.get("date_creation"),
             date_modification=doc.get("date_modification"),
