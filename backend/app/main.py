@@ -6,6 +6,7 @@ from app.modules.comptes.router import router as comptes_router
 from app.modules.permissions.router import router as permissions_router
 from app.modules.categories.router import router as categories_router
 from app.modules.documents.router import router as documents_router
+from app.modules.analysis.router import router as analysis_router
 
 app = FastAPI(
     title="SmartGED AI API",
@@ -37,6 +38,7 @@ app.include_router(comptes_router)
 app.include_router(permissions_router)
 app.include_router(categories_router)
 app.include_router(documents_router)
+app.include_router(analysis_router)
 
 @app.get("/", tags=["System"])
 def root():

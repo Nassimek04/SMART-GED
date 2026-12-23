@@ -1,6 +1,7 @@
 /** Page Documents : liste, upload, détail, versions, téléchargement (Sprint 3) */
 
 import {
+  Fragment,
   useCallback,
   useEffect,
   useState,
@@ -15,8 +16,10 @@ import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { WorkspaceHeader } from '../components/WorkspaceHeader';
 import type {
+  AnalysisStatus,
   Category,
   CategoryField,
+  DocumentAnalysis,
   DocumentVersion,
   GedDocument,
 } from '../types';
@@ -116,6 +119,59 @@ function metaToInput(value: unknown): string {
   return String(value);
 }
 
+/** Valeur d'affichage d'une métadonnée suggérée. */
+function metaDisplay(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  if (typeof value === 'boolean') return value ? 'Oui' : 'Non';
+  if (Array.isArray(value)) return value.join(', ');
+  return String(value);
+}
+
+function analysisStatusLabel(statut: AnalysisStatus): string {
+  switch (statut) {
+    case 'pending':
+    case 'processing':
+      return 'En cours';
+    case 'completed':
+      return 'Terminée';
+    case 'partial':
+      return 'Partielle';
+    case 'failed':
+      return 'Échec';
+    default:
+      return statut;
+  }
+}
+
+const EXTRACTION_METHOD_LABELS: Record<string, string> = {
+  native_text: 'Texte natif',
+  pdf_text: 'Texte PDF',
+  docx_text: 'Texte Word',
+  xlsx_text: 'Tableur Excel',
+  pptx_text: 'Présentation PowerPoint',
+  ocr_image: 'OCR (image)',
+  ocr_unavailable: 'OCR indisponible',
+  unsupported: 'Non pris en charge',
+  mixed: 'Texte natif + OCR',
+};
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  fr: 'Français',
+  en: 'Anglais',
+  unknown: 'Non détectée',
+};
+
+const ENTITY_LABELS: Array<[string, keyof DocumentAnalysis['entites']]> = [
+  ['Dates', 'dates'],
+  ['Montants', 'montants'],
+  ['Emails', 'emails'],
+  ['Téléphones', 'telephones'],
+  ['Numéros', 'numeros'],
+  ['Pourcentages', 'pourcentages'],
+];
+
+const TEXT_PREVIEW_LENGTH = 600;
+
 /**
  * Construit l'objet metadata à partir des champs dynamiques.
  * Lève une erreur si un champ requis est vide ou invalide.
@@ -199,6 +255,14 @@ export function DocumentsPage() {
 
   const [deleteTarget, setDeleteTarget] = useState<GedDocument | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Analyse (Sprint 4)
+  const [analysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisRunning, setAnalysisRunning] = useState(false);
+  const [analysisApplying, setAnalysisApplying] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisTextExpanded, setAnalysisTextExpanded] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -329,16 +393,51 @@ export function DocumentsPage() {
   };
 
   // -----------------------------------------------------------------------
+  // Analyse (Sprint 4)
+  // -----------------------------------------------------------------------
+  const loadAnalysis = useCallback(
+    async (docId: string) => {
+      setAnalysisLoading(true);
+      setAnalysis(null);
+      setAnalysisError(null);
+      setAnalysisTextExpanded(false);
+      try {
+        const data = await apiClient.getDocumentAnalysis(docId);
+        setAnalysis(data ?? null);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          // Pas d'analyse : état « non analysé », pas une erreur.
+          setAnalysis(null);
+        } else {
+          const message = errorMessage(
+            err,
+            "Erreur lors du chargement de l'analyse"
+          );
+          setAnalysisError(message);
+          showToast('error', message);
+        }
+      } finally {
+        setAnalysisLoading(false);
+      }
+    },
+    [showToast]
+  );
+
+  // -----------------------------------------------------------------------
   // Détail + historique
   // -----------------------------------------------------------------------
   const openDetail = (doc: GedDocument) => {
     setDetail({ doc, tab: 'info' });
     setVersions([]);
+    void loadAnalysis(doc.id);
   };
 
   const closeDetail = () => {
     setDetail(null);
     setVersions([]);
+    setAnalysis(null);
+    setAnalysisError(null);
+    setAnalysisTextExpanded(false);
   };
 
   const refreshDetail = useCallback(async (docId: string) => {
@@ -375,6 +474,54 @@ export function DocumentsPage() {
   const showInfo = () => {
     if (!detail) return;
     setDetail({ ...detail, tab: 'info' });
+  };
+
+  // -----------------------------------------------------------------------
+  // Lancement / application d'une analyse
+  // -----------------------------------------------------------------------
+  const handleRunAnalysis = async () => {
+    if (!detail) return;
+    setAnalysisRunning(true);
+    setAnalysisError(null);
+    try {
+      const result = await apiClient.runDocumentAnalysis(detail.doc.id);
+      setAnalysis(result ?? null);
+      if (!result) return;
+      if (result.statut === 'failed') {
+        showToast(
+          'error',
+          result.error_message || 'Analyse impossible pour ce document'
+        );
+      } else if (result.statut === 'partial') {
+        showToast('success', 'Analyse terminée (résultat partiel)');
+      } else {
+        showToast('success', 'Analyse terminée');
+      }
+    } catch (err) {
+      const message = errorMessage(err, "Erreur lors de l'analyse");
+      setAnalysisError(message);
+      showToast('error', message);
+    } finally {
+      setAnalysisRunning(false);
+    }
+  };
+
+  const handleApplySuggestion = async () => {
+    if (!detail) return;
+    setAnalysisApplying(true);
+    try {
+      await apiClient.applyDocumentAnalysisSuggestion(detail.doc.id);
+      showToast('success', 'Suggestion appliquée');
+      await refreshDetail(detail.doc.id);
+      await loadDocuments();
+    } catch (err) {
+      showToast(
+        'error',
+        errorMessage(err, "Erreur lors de l'application de la suggestion")
+      );
+    } finally {
+      setAnalysisApplying(false);
+    }
   };
 
   // -----------------------------------------------------------------------
@@ -1030,6 +1177,237 @@ export function DocumentsPage() {
                 canWrite={canWrite}
                 onRefreshed={async () => { await refreshDetail(detail.doc.id); await loadDocuments(); }}
               />
+
+                {/* ------------------------------------------------------ */}
+                {/* Analyse (Sprint 4)                                      */}
+                {/* ------------------------------------------------------ */}
+                <section
+                  className="analysis-panel"
+                  aria-label="Analyse du document"
+                >
+                  <h3>Analyse</h3>
+
+                  {analysisLoading ? (
+                    <p className="loading-state" role="status">
+                      Chargement de l'analyse...
+                    </p>
+                  ) : analysisError ? (
+                    <div className="form-error" role="alert">
+                      {analysisError}
+                    </div>
+                  ) : !analysis ? (
+                    <>
+                      <p className="empty-state">
+                        Ce document n'a pas encore été analysé.
+                      </p>
+                      {canWrite && (
+                        <button
+                          className="btn btn-secondary"
+                          onClick={handleRunAnalysis}
+                          disabled={analysisRunning}
+                        >
+                          {analysisRunning
+                            ? 'Analyse en cours...'
+                            : 'Analyser'}
+                        </button>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <dl className="analysis-summary">
+                        <dt>Statut</dt>
+                        <dd>{analysisStatusLabel(analysis.statut)}</dd>
+                        <dt>Extraction</dt>
+                        <dd>
+                          {EXTRACTION_METHOD_LABELS[
+                            analysis.extraction_method
+                          ] ?? analysis.extraction_method}
+                        </dd>
+                        <dt>Langue détectée</dt>
+                        <dd>
+                          {LANGUAGE_LABELS[analysis.langue_detectee] ??
+                            analysis.langue_detectee}
+                        </dd>
+                        <dt>Analyse du</dt>
+                        <dd>{formatDate(analysis.date_analyse)}</dd>
+                      </dl>
+
+                      {analysis.statut === 'failed' &&
+                        analysis.error_message && (
+                          <div className="form-error" role="alert">
+                            {analysis.error_message}
+                          </div>
+                        )}
+                      {analysis.statut !== 'failed' &&
+                        analysis.error_code === 'ocr_unavailable' &&
+                        analysis.error_message && (
+                          <p className="analysis-warning" role="status">
+                            {analysis.error_message}
+                          </p>
+                        )}
+
+                      <div className="analysis-suggestion">
+                        {analysis.predicted_category_name ? (
+                          <>
+                            <strong>Catégorie suggérée :</strong>{' '}
+                            {analysis.predicted_category_name} (
+                            {Math.round(
+                              analysis.classification_confidence * 100
+                            )}{' '}
+                            % de confiance)
+                          </>
+                        ) : (
+                          <strong>
+                            Aucune catégorie suggérée (texte trop court ou
+                            non significatif).
+                          </strong>
+                        )}
+                        {analysis.classification_candidates.length > 0 && (
+                          <ul className="analysis-candidates">
+                            {analysis.classification_candidates.map(
+                              candidate => (
+                                <li key={candidate.category_id}>
+                                  {candidate.category_name} —{' '}
+                                  {Math.round(candidate.confidence * 100)} %
+                                  {candidate.matched_terms.length > 0 && (
+                                    <>
+                                      {' '}
+                                      (termes :{' '}
+                                      {candidate.matched_terms.join(', ')})
+                                    </>
+                                  )}
+                                </li>
+                              )
+                            )}
+                          </ul>
+                        )}
+                      </div>
+
+                      {analysis.resume && (
+                        <>
+                          <h4>Résumé</h4>
+                          <p className="analysis-resume">
+                            {analysis.resume}
+                          </p>
+                        </>
+                      )}
+
+                      {analysis.mots_cles.length > 0 && (
+                        <>
+                          <h4>Mots-clés</h4>
+                          <p className="analysis-keywords">
+                            {analysis.mots_cles.map(keyword => (
+                              <span className="chip" key={keyword}>
+                                {keyword}
+                              </span>
+                            ))}
+                          </p>
+                        </>
+                      )}
+
+                      {ENTITY_LABELS.filter(
+                        ([, key]) => analysis.entites[key].length > 0
+                      ).length > 0 && (
+                        <>
+                          <h4>Entités détectées</h4>
+                          <dl className="analysis-entities">
+                            {ENTITY_LABELS.filter(
+                              ([, key]) => analysis.entites[key].length > 0
+                            ).map(([label, key]) => (
+                              <Fragment key={key}>
+                                <dt>{label}</dt>
+                                <dd>{analysis.entites[key].join(' | ')}</dd>
+                              </Fragment>
+                            ))}
+                          </dl>
+                        </>
+                      )}
+
+                      {Object.keys(analysis.suggested_metadata).length >
+                        0 && (
+                        <>
+                          <h4>Métadonnées suggérées</h4>
+                          <dl className="analysis-metadata">
+                            {Object.entries(
+                              analysis.suggested_metadata
+                            ).map(([key, value]) => (
+                              <Fragment key={key}>
+                                <dt>{key}</dt>
+                                <dd>{metaDisplay(value)}</dd>
+                              </Fragment>
+                            ))}
+                          </dl>
+                        </>
+                      )}
+
+                      {analysis.texte_extrait && (
+                        <>
+                          <h4>Texte extrait</h4>
+                          <p className="analysis-text">
+                            {analysisTextExpanded ||
+                            analysis.texte_extrait.length <=
+                              TEXT_PREVIEW_LENGTH
+                              ? analysis.texte_extrait
+                              : `${analysis.texte_extrait.slice(
+                                  0,
+                                  TEXT_PREVIEW_LENGTH
+                                )}...`}
+                          </p>
+                          {analysis.texte_extrait.length >
+                            TEXT_PREVIEW_LENGTH && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() =>
+                                setAnalysisTextExpanded(prev => !prev)
+                              }
+                            >
+                              {analysisTextExpanded
+                                ? 'Voir moins'
+                                : 'Voir plus'}
+                            </button>
+                          )}
+                          {analysis.texte_tronque && (
+                            <p className="analysis-hint">
+                              Texte tronqué ({analysis.text_length}{' '}
+                              caractères au total).
+                            </p>
+                          )}
+                        </>
+                      )}
+
+                      <div className="action-buttons">
+                        {canWrite && (
+                          <button
+                            className="btn btn-secondary"
+                            onClick={handleRunAnalysis}
+                            disabled={analysisRunning}
+                          >
+                            {analysisRunning
+                              ? 'Analyse en cours...'
+                              : "Relancer l'analyse"}
+                          </button>
+                        )}
+                        {canWrite &&
+                          (analysis.statut === 'completed' ||
+                            analysis.statut === 'partial') &&
+                          (analysis.predicted_category_id !== null ||
+                            Object.keys(analysis.suggested_metadata)
+                              .length > 0) && (
+                            <button
+                              className="btn btn-primary"
+                              onClick={handleApplySuggestion}
+                              disabled={analysisApplying}
+                            >
+                              {analysisApplying
+                                ? 'Application...'
+                                : 'Appliquer la suggestion'}
+                            </button>
+                          )}
+                      </div>
+                    </>
+                  )}
+                </section>
 
               <div className="action-buttons document-actions">
                 {canRead && detail.doc.current_file && (

@@ -253,3 +253,73 @@ export interface ListDocumentsOptions {
   owner_id?: string;
   include_deleted?: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Analyse (Sprint 4)
+// ---------------------------------------------------------------------------
+
+export type AnalysisStatus =
+  | 'pending'
+  | 'processing'
+  | 'completed'
+  | 'partial'
+  | 'failed';
+
+export interface ClassificationCandidate {
+  category_id: string;
+  category_name: string;
+  score: number;
+  confidence: number;
+  matched_terms: string[];
+}
+
+export interface AnalysisEntities {
+  dates: string[];
+  montants: string[];
+  emails: string[];
+  telephones: string[];
+  numeros: string[];
+  pourcentages: string[];
+}
+
+export interface DocumentAnalysis {
+  id: string;
+  document_id: string;
+  version: number;
+  file_id: string;
+  filename: string;
+  content_type: string;
+  statut: AnalysisStatus;
+  extraction_method: string;
+  ocr_used: boolean;
+  ocr_language: string | null;
+  texte_extrait: string | null;
+  texte_tronque: boolean;
+  text_length: number;
+  langue_detectee: string;
+  predicted_category_id: string | null;
+  predicted_category_name: string | null;
+  classification_confidence: number;
+  classification_candidates: ClassificationCandidate[];
+  resume: string | null;
+  mots_cles: string[];
+  entites: AnalysisEntities;
+  suggested_metadata: Record<string, unknown>;
+  error_code: string | null;
+  error_message: string | null;
+  analyzed_by: string | null;
+  date_creation: string;
+  date_modification: string;
+  date_analyse: string | null;
+}
+
+export interface ApplySuggestionRequest {
+  apply_category?: boolean;
+  apply_metadata?: boolean;
+  overwrite?: boolean;
+}
+
+export interface ApplySuggestionResponse {
+  document: GedDocument;
+  analysis: DocumentAnalysis;
+}
