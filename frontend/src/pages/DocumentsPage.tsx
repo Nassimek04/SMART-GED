@@ -15,6 +15,7 @@ import { VerificationPanel } from '../components/VerificationPanel';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { WorkspaceHeader } from '../components/WorkspaceHeader';
+import { formatHistoryValue, historyActionLabel } from '../utils/history';
 import type {
   AnalysisStatus,
   Category,
@@ -22,9 +23,13 @@ import type {
   DocumentAnalysis,
   DocumentVersion,
   GedDocument,
+  HistoryEvent,
+  SearchDocument,
+  ValidationStatus,
 } from '../types';
 
 const PAGE_SIZE = 20;
+const HISTORY_PAGE_SIZE = 20;
 const DOCUMENT_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.txt', '.docx', '.xlsx', '.pptx'];
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const FILE_HINT = 'PDF, PNG, JPG, JPEG, TXT, DOCX, XLSX ou PPTX · 20 Mo maximum';
@@ -102,6 +107,30 @@ function verificationBadgeClass(statut: string | null | undefined): string {
   if (statut === 'complet') return 'active';
   if (statut === 'corrige' || statut === 'incomplet') return 'warning';
   return statut === 'en_cours' ? 'pending' : 'neutral';
+}
+
+const VALIDATION_LABELS: Record<string, string> = {
+  validated: 'Validé',
+  rejected: 'Rejeté',
+  pending: 'En attente',
+};
+
+/** Statut de validation normalisé (ancien document sans champ = pending). */
+function validationStatusOf(doc: GedDocument): ValidationStatus {
+  return doc.validation_status === 'validated' ||
+    doc.validation_status === 'rejected'
+    ? doc.validation_status
+    : 'pending';
+}
+
+function validationLabel(statut: string | null | undefined): string {
+  return (statut && VALIDATION_LABELS[statut]) || 'En attente';
+}
+
+function validationBadgeClass(statut: string | null | undefined): string {
+  if (statut === 'validated') return 'active';
+  if (statut === 'rejected') return 'inactive';
+  return 'pending';
 }
 
 function formatSize(size: number | null | undefined): string {
@@ -212,15 +241,22 @@ export function DocumentsPage() {
   const canRead = hasPermission('documents:read');
   const canWrite = hasPermission('documents:write');
   const canDelete = hasPermission('documents:delete');
+  const canValidate = hasPermission('documents:validate');
   const isAdmin = user?.role === 'ADMIN';
 
-  // Liste
-  const [documents, setDocuments] = useState<GedDocument[]>([]);
+  // Liste (recherche avancée Member 2)
+  const [documents, setDocuments] = useState<SearchDocument[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
   const [searchInput, setSearchInput] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  const [statutFilter, setStatutFilter] = useState('');
+  const [validationFilter, setValidationFilter] = useState('');
+  const [analyseFilter, setAnalyseFilter] = useState('');
+  const [dateDebut, setDateDebut] = useState('');
+  const [dateFin, setDateFin] = useState('');
+  const [sortFilter, setSortFilter] = useState('date_creation_desc');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -256,6 +292,21 @@ export function DocumentsPage() {
   const [deleteTarget, setDeleteTarget] = useState<GedDocument | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  // Traçabilité (Member 2) : timeline paginée du détail
+  const [historyEvents, setHistoryEvents] = useState<HistoryEvent[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyLoadingMore, setHistoryLoadingMore] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  // Validation définitive (Member 2)
+  const [validationModal, setValidationModal] = useState<
+    'validate' | 'reject' | 'reopen' | null
+  >(null);
+  const [rejectMotif, setRejectMotif] = useState('');
+  const [validationError, setValidationError] = useState<string | null>(null);
+
   // Analyse (Sprint 4)
   const [analysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
   const [analysisLoading, setAnalysisLoading] = useState(false);
@@ -270,9 +321,24 @@ export function DocumentsPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiClient.listDocuments(page, PAGE_SIZE, {
-        search: search || undefined,
+      const [sort, order] = sortFilter === 'titre_asc' || sortFilter === 'titre_desc'
+        ? ['titre', sortFilter.endsWith('_asc') ? 'asc' : 'desc']
+        : [
+            'date_creation',
+            sortFilter.endsWith('_asc') ? 'asc' : 'desc',
+          ];
+      const data = await apiClient.searchDocuments(page, PAGE_SIZE, {
+        q: search || undefined,
         category_id: categoryFilter || undefined,
+        // Statut (actif/supprime/tous) : ADMIN uniquement ; le backend
+        // force sinon les documents actifs du GED_USER.
+        statut: isAdmin ? statutFilter || undefined : undefined,
+        statut_validation: validationFilter || undefined,
+        statut_analyse: analyseFilter || undefined,
+        date_debut: dateDebut || undefined,
+        date_fin: dateFin || undefined,
+        sort,
+        order,
       });
       setDocuments(data.items);
       setTotal(data.total);
@@ -283,7 +349,19 @@ export function DocumentsPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, categoryFilter, showToast]);
+  }, [
+    page,
+    search,
+    categoryFilter,
+    statutFilter,
+    validationFilter,
+    analyseFilter,
+    dateDebut,
+    dateFin,
+    sortFilter,
+    isAdmin,
+    showToast,
+  ]);
 
   useEffect(() => {
     loadDocuments();
@@ -316,6 +394,19 @@ export function DocumentsPage() {
   };
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  const resetFilters = () => {
+    setPage(1);
+    setSearch('');
+    setSearchInput('');
+    setCategoryFilter('');
+    setStatutFilter('');
+    setValidationFilter('');
+    setAnalyseFilter('');
+    setDateDebut('');
+    setDateFin('');
+    setSortFilter('date_creation_desc');
+  };
 
   // -----------------------------------------------------------------------
   // Upload
@@ -429,12 +520,20 @@ export function DocumentsPage() {
   const openDetail = (doc: GedDocument) => {
     setDetail({ doc, tab: 'info' });
     setVersions([]);
+    setHistoryEvents([]);
+    setHistoryTotal(0);
+    setHistoryPage(1);
+    setHistoryError(null);
     void loadAnalysis(doc.id);
   };
 
   const closeDetail = () => {
     setDetail(null);
     setVersions([]);
+    setHistoryEvents([]);
+    setHistoryTotal(0);
+    setHistoryPage(1);
+    setHistoryError(null);
     setAnalysis(null);
     setAnalysisError(null);
     setAnalysisTextExpanded(false);
@@ -465,10 +564,46 @@ export function DocumentsPage() {
     }
   }, [showToast]);
 
+  const loadHistory = useCallback(
+    async (docId: string, pageToLoad = 1, append = false) => {
+      if (append) {
+        setHistoryLoadingMore(true);
+      } else {
+        setHistoryLoading(true);
+      }
+      setHistoryError(null);
+      try {
+        const data = await apiClient.getDocumentHistory(
+          docId,
+          pageToLoad,
+          HISTORY_PAGE_SIZE
+        );
+        const items = data?.items ?? [];
+        setHistoryEvents(prev =>
+          append ? [...prev, ...items] : items
+        );
+        setHistoryTotal(data?.total ?? items.length);
+        setHistoryPage(pageToLoad);
+      } catch (err) {
+        const message = errorMessage(
+          err,
+          'Erreur lors du chargement de l’historique'
+        );
+        setHistoryError(message);
+        showToast('error', message);
+      } finally {
+        setHistoryLoading(false);
+        setHistoryLoadingMore(false);
+      }
+    },
+    [showToast]
+  );
+
   const showHistory = () => {
     if (!detail) return;
     setDetail({ ...detail, tab: 'history' });
     loadVersions(detail.doc.id);
+    void loadHistory(detail.doc.id, 1, false);
   };
 
   const showInfo = () => {
@@ -681,6 +816,7 @@ export function DocumentsPage() {
       await refreshDetail(detail.doc.id);
       if (detail.tab === 'history') {
         await loadVersions(detail.doc.id);
+        await loadHistory(detail.doc.id, 1, false);
       }
       await loadDocuments();
     } catch (err) {
@@ -700,6 +836,7 @@ export function DocumentsPage() {
       await apiClient.restoreDocumentVersion(doc.id, version);
       showToast('success', `Version ${version} restaurée`);
       await loadVersions(doc.id);
+      await loadHistory(doc.id, 1, false);
       await refreshDetail(doc.id);
       await loadDocuments();
     } catch (err) {
@@ -736,6 +873,84 @@ export function DocumentsPage() {
     } catch (err) {
       const message = errorMessage(err, 'Erreur lors de la suppression');
       setDeleteError(message);
+      showToast('error', message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // -----------------------------------------------------------------------
+  // Validation définitive (Member 2)
+  // -----------------------------------------------------------------------
+  const openValidation = (
+    action: 'validate' | 'reject' | 'reopen'
+  ) => {
+    setValidationError(null);
+    setRejectMotif('');
+    setValidationModal(action);
+  };
+
+  const closeValidation = () => {
+    setValidationModal(null);
+    setValidationError(null);
+  };
+
+  const handleValidationSubmit = async () => {
+    if (!detail || !validationModal) return;
+    setValidationError(null);
+
+    if (
+      validationModal === 'reject' &&
+      !rejectMotif.trim()
+    ) {
+      setValidationError('Le motif de rejet est requis.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const result =
+        validationModal === 'validate'
+          ? await apiClient.validateDocument(detail.doc.id)
+          : validationModal === 'reject'
+            ? await apiClient.rejectDocument(
+                detail.doc.id,
+                rejectMotif.trim()
+              )
+            : await apiClient.reopenDocument(detail.doc.id);
+
+      // La réponse fait foi : mise à jour locale du détail et de la liste.
+      const fields = {
+        validation_status: result.validation_status,
+        validated_by: result.validated_by,
+        validated_at: result.validated_at,
+        rejection_reason: result.rejection_reason,
+      };
+      setDetail(prev =>
+        prev && prev.doc.id === result.document_id
+          ? { ...prev, doc: { ...prev.doc, ...fields } }
+          : prev
+      );
+      setDocuments(prev =>
+        prev.map(doc =>
+          doc.id === result.document_id ? { ...doc, ...fields } : doc
+        )
+      );
+      showToast(
+        'success',
+        validationModal === 'validate'
+          ? 'Document validé'
+          : validationModal === 'reject'
+            ? 'Document rejeté'
+            : 'Validation rouverte'
+      );
+      closeValidation();
+    } catch (err) {
+      const message = errorMessage(
+        err,
+        'Erreur lors de la mise à jour de la validation'
+      );
+      setValidationError(message);
       showToast('error', message);
     } finally {
       setSubmitting(false);
@@ -832,6 +1047,30 @@ export function DocumentsPage() {
     return selectedCategory(categoryId)?.nom ?? '—';
   };
 
+  const historyChangeSummary = (event: HistoryEvent): string | null => {
+    if (event.changes && Object.keys(event.changes).length > 0) {
+      return Object.entries(event.changes)
+        .map(([field, change]) => {
+          if (
+            change !== null &&
+            typeof change === 'object' &&
+            !Array.isArray(change) &&
+            ('previous' in (change as Record<string, unknown>) ||
+              'new' in (change as Record<string, unknown>))
+          ) {
+            const c = change as { previous?: unknown; new?: unknown };
+            return `${field} : ${formatHistoryValue(c.previous)} → ${formatHistoryValue(c.new)}`;
+          }
+          return `${field} : ${formatHistoryValue(change)}`;
+        })
+        .join(' · ');
+    }
+    if (event.previous_value != null || event.new_value != null) {
+      return `${formatHistoryValue(event.previous_value)} → ${formatHistoryValue(event.new_value)}`;
+    }
+    return null;
+  };
+
   // -----------------------------------------------------------------------
   // Rendu principal
   // -----------------------------------------------------------------------
@@ -853,7 +1092,7 @@ export function DocumentsPage() {
                 type="search"
                 value={searchInput}
                 onChange={event => setSearchInput(event.target.value)}
-                placeholder="Titre ou nom de fichier..."
+                placeholder="Titre, fichier, texte extrait, résumé..."
               />
             </div>
             <button type="submit" className="btn btn-secondary">
@@ -887,6 +1126,117 @@ export function DocumentsPage() {
           )}
         </div>
 
+        <section className="advanced-filters" aria-label="Filtres avancés">
+          <span className="advanced-filters-title">Filtres avancés</span>
+
+          {isAdmin && (
+            <div className="form-group">
+              <label htmlFor="document-statut-filter">Statut</label>
+              <select
+                id="document-statut-filter"
+                value={statutFilter}
+                onChange={event => {
+                  setPage(1);
+                  setStatutFilter(event.target.value);
+                }}
+              >
+                <option value="">Actifs</option>
+                <option value="supprime">Supprimés</option>
+                <option value="tous">Tous</option>
+              </select>
+            </div>
+          )}
+
+          <div className="form-group">
+            <label htmlFor="document-validation-filter">
+              Statut de validation
+            </label>
+            <select
+              id="document-validation-filter"
+              value={validationFilter}
+              onChange={event => {
+                setPage(1);
+                setValidationFilter(event.target.value);
+              }}
+            >
+              <option value="">Toutes les validations</option>
+              <option value="pending">En attente</option>
+              <option value="validated">Validé</option>
+              <option value="rejected">Rejeté</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="document-analyse-filter">Statut d’analyse</label>
+            <select
+              id="document-analyse-filter"
+              value={analyseFilter}
+              onChange={event => {
+                setPage(1);
+                setAnalyseFilter(event.target.value);
+              }}
+            >
+              <option value="">Toutes les analyses</option>
+              <option value="pending">En attente</option>
+              <option value="processing">En cours</option>
+              <option value="completed">Terminée</option>
+              <option value="partial">Partielle</option>
+              <option value="failed">Échec</option>
+            </select>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="document-date-debut">Créés à partir du</label>
+            <input
+              id="document-date-debut"
+              type="date"
+              value={dateDebut}
+              onChange={event => {
+                setPage(1);
+                setDateDebut(event.target.value);
+              }}
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="document-date-fin">Créés jusqu’au</label>
+            <input
+              id="document-date-fin"
+              type="date"
+              value={dateFin}
+              onChange={event => {
+                setPage(1);
+                setDateFin(event.target.value);
+              }}
+            />
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="document-sort-filter">Tri</label>
+            <select
+              id="document-sort-filter"
+              value={sortFilter}
+              onChange={event => {
+                setPage(1);
+                setSortFilter(event.target.value);
+              }}
+            >
+              <option value="date_creation_desc">Plus récents</option>
+              <option value="date_creation_asc">Plus anciens</option>
+              <option value="titre_asc">Titre A-Z</option>
+              <option value="titre_desc">Titre Z-A</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-secondary advanced-filters-reset"
+            onClick={resetFilters}
+          >
+            Réinitialiser les filtres
+          </button>
+        </section>
+
         {error && (
           <div className="error-banner" role="alert">
             <span>{error}</span>
@@ -918,13 +1268,14 @@ export function DocumentsPage() {
                     <th scope="col">Taille</th>
                     <th scope="col">Modification</th>
                     <th scope="col">Vérification</th>
+                    <th scope="col">Validation</th>
                     <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {documents.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="empty-state">
+                      <td colSpan={9} className="empty-state">
                         <div className="empty-content">
                           <span className="tile-icon"><Icon name="file" /></span>
                           <strong>Aucun document trouvé</strong>
@@ -945,6 +1296,11 @@ export function DocumentsPage() {
                                 {doc.titre}
                               </button>
                               {doc.current_file && <small>{doc.current_file.filename}</small>}
+                              {doc.extrait && (
+                                <small className="search-extrait">
+                                  {doc.extrait}
+                                </small>
+                              )}
                             </span>
                           </div>
                         </th>
@@ -956,6 +1312,11 @@ export function DocumentsPage() {
                         <td>
                           <span className={`status-badge ${verificationBadgeClass(doc.statut_verification)}`}>
                             {verificationLabel(doc.statut_verification)}
+                          </span>
+                        </td>
+                        <td>
+                          <span className={`status-badge ${validationBadgeClass(validationStatusOf(doc))}`}>
+                            {validationLabel(validationStatusOf(doc))}
                           </span>
                         </td>
                         <td className="actions-cell">
@@ -1169,6 +1530,71 @@ export function DocumentsPage() {
                         .join(' | ')}
                 </dd>
               </dl>
+
+              <section
+                className="verification-panel validation-panel"
+                aria-label="Validation définitive"
+              >
+                <div className="verification-heading">
+                  <span className="tile-icon"><Icon name="verify" /></span>
+                  <h3>Validation définitive</h3>
+                  <span className={`status-badge ${validationBadgeClass(validationStatusOf(detail.doc))}`}>
+                    {validationLabel(validationStatusOf(detail.doc))}
+                  </span>
+                </div>
+
+                {validationStatusOf(detail.doc) === 'validated' && (
+                  <p>
+                    Validé par {detail.doc.validated_by ?? '—'} le{' '}
+                    {formatDate(detail.doc.validated_at ?? null)}
+                  </p>
+                )}
+                {validationStatusOf(detail.doc) === 'rejected' &&
+                  detail.doc.rejection_reason && (
+                    <p className="validation-motif">
+                      Motif du rejet : {detail.doc.rejection_reason}
+                    </p>
+                  )}
+
+                {detail.doc.statut !== 'actif' ? (
+                  <p>Document supprimé : validation impossible.</p>
+                ) : canValidate ? (
+                  <div className="action-buttons">
+                    {validationStatusOf(detail.doc) !== 'validated' && (
+                      <button
+                        type="button"
+                        className="btn btn-success"
+                        onClick={() => openValidation('validate')}
+                      >
+                        Valider
+                      </button>
+                    )}
+                    {validationStatusOf(detail.doc) === 'pending' && (
+                      <button
+                        type="button"
+                        className="btn btn-warning"
+                        onClick={() => openValidation('reject')}
+                      >
+                        Rejeter
+                      </button>
+                    )}
+                    {validationStatusOf(detail.doc) !== 'pending' && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => openValidation('reopen')}
+                      >
+                        Rouvrir
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <p>
+                    Validation réservée aux utilisateurs autorisés
+                    (documents:validate).
+                  </p>
+                )}
+              </section>
 
               <VerificationPanel
                 key={`${detail.doc.id}-${JSON.stringify(detail.doc.metadata)}-${detail.doc.statut_verification ?? ''}`}
@@ -1464,6 +1890,91 @@ export function DocumentsPage() {
             </>
           ) : (
             <>
+              <section
+                className="history-section"
+                aria-label="Traçabilité du document"
+              >
+                <h3>Traçabilité</h3>
+
+                {historyLoading ? (
+                  <p className="loading-state" role="status">
+                    <span className="spinner-small" aria-hidden="true" />{' '}
+                    Chargement de l’historique...
+                  </p>
+                ) : historyError ? (
+                  <>
+                    <div className="form-error" role="alert">
+                      {historyError}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        void loadHistory(detail.doc.id, 1, false)
+                      }
+                    >
+                      Réessayer
+                    </button>
+                  </>
+                ) : historyEvents.length === 0 ? (
+                  <p className="empty-state">Aucun événement d’historique</p>
+                ) : (
+                  <>
+                    <ol className="history-timeline">
+                      {historyEvents.map(event => (
+                        <li key={event.event_id} className="history-event">
+                          <div className="history-event-head">
+                            <strong>{historyActionLabel(event)}</strong>
+                            <time dateTime={event.date_creation}>
+                              {formatDate(event.date_creation)}
+                            </time>
+                          </div>
+                          <p className="history-event-meta">
+                            Acteur : {event.actor_id ?? '—'}
+                            {event.field_name
+                              ? ` · Champ : ${event.field_name}`
+                              : ''}
+                            {event.document_version
+                              ? ` · Version v${event.document_version}`
+                              : ''}
+                            {event.outcome === 'failed' ? ' · Échec' : ''}
+                          </p>
+                          {historyChangeSummary(event) && (
+                            <p className="history-event-change">
+                              {historyChangeSummary(event)}
+                            </p>
+                          )}
+                          {typeof event.extras?.motif === 'string' && (
+                            <p className="history-event-motif">
+                              Motif : {event.extras.motif}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                    {historyEvents.length < historyTotal && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary history-load-more"
+                        onClick={() =>
+                          void loadHistory(
+                            detail.doc.id,
+                            historyPage + 1,
+                            true
+                          )
+                        }
+                        disabled={historyLoadingMore}
+                      >
+                        {historyLoadingMore
+                          ? 'Chargement…'
+                          : 'Charger plus'}
+                      </button>
+                    )}
+                  </>
+                )}
+              </section>
+
+              <h3>Versions</h3>
               {versionsLoading ? (
                 <p className="loading-state" role="status">
                   Chargement...
@@ -1706,6 +2217,94 @@ export function DocumentsPage() {
                 disabled={submitting}
               >
                 {submitting ? 'Enregistrement…' : 'Enregistrer la version'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* ----------------------------------------------------------------- */}
+      {/* Modale validation définitive (Member 2)                            */}
+      {/* ----------------------------------------------------------------- */}
+      {validationModal && detail && (
+        <Modal
+          onClose={closeValidation}
+          title={
+            validationModal === 'validate'
+              ? 'Valider le document'
+              : validationModal === 'reject'
+                ? 'Rejeter le document'
+                : 'Rouvrir la validation'
+          }
+        >
+          <form
+            onSubmit={event => {
+              event.preventDefault();
+              void handleValidationSubmit();
+            }}
+          >
+            {validationError && (
+              <div className="form-error" role="alert">
+                {validationError}
+              </div>
+            )}
+
+            {validationModal === 'validate' && (
+              <p>
+                Valider définitivement <strong>{detail.doc.titre}</strong> ?
+                La vérification doit être terminée et les champs
+                obligatoires valides.
+              </p>
+            )}
+
+            {validationModal === 'reject' && (
+              <div className="form-group">
+                <label htmlFor="reject-motif">Motif du rejet *</label>
+                <textarea
+                  id="reject-motif"
+                  rows={3}
+                  value={rejectMotif}
+                  onChange={event => setRejectMotif(event.target.value)}
+                  maxLength={1000}
+                  required
+                />
+              </div>
+            )}
+
+            {validationModal === 'reopen' && (
+              <p>
+                Rouvrir la validation de{' '}
+                <strong>{detail.doc.titre}</strong> ? Le document repassera
+                en attente de validation.
+              </p>
+            )}
+
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={closeValidation}
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className={
+                  validationModal === 'reject'
+                    ? 'btn btn-warning'
+                    : validationModal === 'validate'
+                      ? 'btn btn-success'
+                      : 'btn btn-primary'
+                }
+                disabled={submitting}
+              >
+                {submitting
+                  ? 'Enregistrement…'
+                  : validationModal === 'validate'
+                    ? 'Valider définitivement'
+                    : validationModal === 'reject'
+                      ? 'Rejeter'
+                      : 'Rouvrir'}
               </button>
             </div>
           </form>

@@ -102,6 +102,15 @@ def _ensure_indexes(database: Database) -> None:
     database["documents"].create_index(
         [("statut", ASCENDING)]
     )
+    # Recherche / validation (Member 2) : filtre par statut de validation
+    # (documents antérieurs sans champ = "pending" géré côté service) et
+    # tri par défaut de la liste et de la recherche.
+    database["documents"].create_index(
+        [("validation_status", ASCENDING)]
+    )
+    database["documents"].create_index(
+        [("date_creation", DESCENDING)]
+    )
     # Unique par document : sert aussi à l'historique (tri inverse).
     database["document_versions"].create_index(
         [("document_id", ASCENDING), ("version", ASCENDING)],

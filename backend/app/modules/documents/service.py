@@ -9,15 +9,18 @@ Règles de propriété (Sprint 3) :
 
 import hashlib
 import re
+import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterator, Optional
 
 from fastapi import UploadFile
 from gridfs.errors import GridFSError
+from pymongo import DESCENDING
 from pymongo.errors import DuplicateKeyError
 
 from app.core.database import get_database, get_gridfs
+from app.modules.analysis.model import STATUTS as ANALYSIS_STATUTS
 from app.modules.categories.dao import CategoryDAO
 from app.modules.categories.exceptions import CategoryNotFoundError
 from app.modules.categories.model import Category, CategoryFieldType
@@ -31,6 +34,7 @@ from app.modules.documents.exceptions import (
     DocumentFieldInvalidError,
     DocumentNotFoundError,
     DocumentValidationError,
+    DocumentValidationConflictError,
     DocumentVerificationError,
     DocumentVersionNotFoundError,
     FileTooLargeError,
@@ -42,9 +46,12 @@ from app.modules.documents.exceptions import (
     VersionConflictError,
 )
 from app.modules.documents.history import (
+    EVENTS_COLLECTION,
     HistoryAction,
+    HistoryEvent,
     HistoryService,
     HistoryWriteError,
+    sanitize_value,
 )
 from app.modules.documents.model import (
     ALLOWED_CONTENT_TYPES,
@@ -58,6 +65,10 @@ from app.modules.documents.model import (
     STATUT_EN_COURS,
     STATUT_INCOMPLET,
     STATUT_NON_VERIFI,
+    VALIDATION_PENDING,
+    VALIDATION_REJECTED,
+    VALIDATION_STATUTS,
+    VALIDATION_VALIDATED,
     Document,
     DocumentVersion,
     clean_filename,
@@ -69,7 +80,12 @@ from app.modules.documents.schema import (
     DocumentResponse,
     DocumentUpdate,
     DocumentVersionResponse,
+    HistoryEventResponse,
     PaginatedDocuments,
+    PaginatedHistory,
+    PaginatedSearchDocuments,
+    SearchDocumentItem,
+    ValidationResponse,
     VerificationResultResponse,
 )
 
@@ -244,7 +260,13 @@ class DocumentService:
             self._history_service = HistoryService(self.db)
         return self._history_service
 
-    def _write_atomic(self, doc: dict, fields: dict, event) -> dict:
+    def _write_atomic(
+        self,
+        doc: dict,
+        fields: dict,
+        event,
+        extra_filter: Optional[dict] = None,
+    ) -> dict:
         """Écriture métier + pending atomiques, protégée en concurrence.
 
         Drain d'abord tout pending préexistant (jamais écrasé) ; écriture
@@ -255,9 +277,14 @@ class DocumentService:
         valeurs ``previous`` correctes. Le drainage de l'événement de
         l'opération est best-effort : un échec laisse le pending
         récupérable, l'issue métier déjà appliquée est préservée.
+
+        ``extra_filter`` (optionnel) renforce le CAS (ex. : n'appliquer
+        l'état de validation cible que s'il n'est pas déjà atteint).
         """
         fields = self.history_service.prepare_atomic_fields(doc, fields, event)
-        updated = self.document_dao.update_if_no_pending(str(doc["_id"]), fields)
+        updated = self.document_dao.update_if_no_pending(
+            str(doc["_id"]), fields, extra_filter=extra_filter
+        )
         if updated is None:
             fresh = self.document_dao.find_by_id(str(doc["_id"]))
             if fresh is not None:
@@ -334,6 +361,12 @@ class DocumentService:
             metadata=document.metadata,
             statut=document.statut,
             statut_verification=document.statut_verification,
+            # Anciens documents sans champ : exposés comme "pending".
+            validation_status=document.validation_status
+            or VALIDATION_PENDING,
+            validated_by=document.validated_by,
+            validated_at=document.validated_at,
+            rejection_reason=document.rejection_reason,
             current_version=document.current_version,
             date_creation=document.date_creation,
             date_modification=document.date_modification,
@@ -705,6 +738,191 @@ class DocumentService:
                 )
             )
         return PaginatedDocuments(
+            items=items, total=total, page=page, page_size=page_size
+        )
+
+    # -- Recherche avancée (Member 2) ---------------------------------------
+
+    @staticmethod
+    def _search_extrait(
+        q: str,
+        doc: dict[str, Any],
+        analysis: Optional[dict[str, Any]],
+        filename: Optional[str],
+    ) -> Optional[str]:
+        """Extrait court (~160 car.) autour de la première correspondance.
+
+        Le texte complet ne quitte jamais la base : seul un fenêtrage
+        autour de la correspondance est renvoyé.
+        """
+        needle = q.lower()
+        sources: list[str] = [
+            str(doc.get("titre") or ""),
+            str(doc.get("description") or ""),
+            " | ".join(
+                str(v) for v in (doc.get("metadata") or {}).values()
+            ),
+            str(filename or ""),
+        ]
+        if isinstance(analysis, dict):
+            sources.append(str(analysis.get("texte_extrait") or ""))
+            sources.append(str(analysis.get("resume") or ""))
+            sources.append(
+                " ".join(
+                    str(m) for m in (analysis.get("mots_cles") or [])
+                )
+            )
+            entites = analysis.get("entites")
+            if isinstance(entites, dict):
+                sources.append(
+                    " | ".join(
+                        str(v)
+                        for values in entites.values()
+                        for v in (
+                            values if isinstance(values, list) else [values]
+                        )
+                    )
+                )
+        for text in sources:
+            idx = text.lower().find(needle)
+            if idx < 0:
+                continue
+            start = max(0, idx - 60)
+            chunk = " ".join(text[start:start + 160].split())
+            prefix = "…" if start > 0 else ""
+            suffix = "…" if start + 160 < len(text) else ""
+            return f"{prefix}{chunk}{suffix}"
+        return None
+
+    def search_documents(
+        self,
+        page: int = 1,
+        page_size: int = 20,
+        q: Optional[str] = None,
+        category_id: Optional[str] = None,
+        statut: Optional[str] = None,
+        statut_validation: Optional[str] = None,
+        statut_analyse: Optional[str] = None,
+        date_debut: Optional[date] = None,
+        date_fin: Optional[date] = None,
+        owner_id: Optional[str] = None,
+        sort: Optional[str] = "date_creation",
+        order: Optional[str] = None,
+        viewer_id: Optional[str] = None,
+        is_admin: bool = False,
+    ) -> PaginatedSearchDocuments:
+        """Recherche avancée paginée (même contrat que la liste).
+
+        Propriété stricte : GED_USER ne voit que SES documents actifs
+        (``owner_id``/``statut`` forcés, filtres propriétaire et
+        suppression ignorés) ; ADMIN filtre le propriétaire et inclut
+        les documents supprimés uniquement avec un filtre ``statut``
+        explicite.
+        """
+        if page < 1:
+            page = 1
+        if page_size < 1 or page_size > 100:
+            page_size = 20
+        if sort not in (None, "date_creation", "titre"):
+            raise DocumentValidationError("Tri invalide.")
+        if order not in (None, "asc", "desc"):
+            raise DocumentValidationError("Ordre de tri invalide.")
+        if statut not in (None, "actif", "supprime", "tous"):
+            raise DocumentValidationError("Statut invalide.")
+        if statut_validation is not None and (
+            statut_validation not in VALIDATION_STATUTS
+        ):
+            raise DocumentValidationError("Statut de validation invalide.")
+        if statut_analyse is not None and (
+            statut_analyse not in ANALYSIS_STATUTS
+        ):
+            raise DocumentValidationError("Statut d'analyse invalide.")
+
+        clean_q = q.strip() if isinstance(q, str) else None
+        if not clean_q:
+            clean_q = None
+
+        base: dict[str, Any] = {}
+        if not is_admin:
+            # Propriété stricte : ses documents actifs uniquement.
+            base["owner_id"] = viewer_id
+            base["statut"] = STATUT_ACTIF
+        else:
+            statut_value = statut or STATUT_ACTIF
+            if statut_value != "tous":
+                base["statut"] = statut_value
+            if owner_id:
+                base["owner_id"] = owner_id
+
+        clean_category = self._validate_category_id(category_id)
+        if clean_category:
+            base["category_id"] = clean_category
+
+        if statut_validation == VALIDATION_PENDING:
+            # Compatibilité ascendante : les documents antérieurs sans
+            # champ valent « pending ».
+            base["$or"] = [
+                {"validation_status": VALIDATION_PENDING},
+                {"validation_status": {"$exists": False}},
+                {"validation_status": None},
+            ]
+        elif statut_validation:
+            base["validation_status"] = statut_validation
+
+        if date_debut or date_fin:
+            rng: dict[str, Any] = {}
+            if date_debut:
+                rng["$gte"] = datetime(
+                    date_debut.year, date_debut.month, date_debut.day,
+                    tzinfo=timezone.utc,
+                )
+            if date_fin:
+                # Inclusif sur toute la journée (borne exclusive au
+                # lendemain).
+                rng["$lt"] = (
+                    datetime(
+                        date_fin.year, date_fin.month, date_fin.day,
+                        tzinfo=timezone.utc,
+                    )
+                    + timedelta(days=1)
+                )
+            base["date_creation"] = rng
+
+        docs, total = self.document_dao.search(
+            base_filter=base,
+            q=clean_q,
+            statut_analyse=statut_analyse,
+            sort=sort or "date_creation",
+            order=order,
+            skip=(page - 1) * page_size,
+            limit=page_size,
+        )
+
+        items: list[SearchDocumentItem] = []
+        for d in docs:
+            analysis: Optional[dict[str, Any]] = None
+            analysis_rows = d.get("analyse")
+            if isinstance(analysis_rows, list) and analysis_rows:
+                analysis = analysis_rows[0]
+            current = None
+            version_rows = d.get("version_courante")
+            if isinstance(version_rows, list) and version_rows:
+                current = DocumentVersion.from_mongo(version_rows[0])
+            if current is None:
+                current = self._current_version(d)
+            response = self._to_response(Document.from_mongo(d), current)
+            extrait = None
+            if clean_q:
+                extrait = self._search_extrait(
+                    clean_q,
+                    d,
+                    analysis,
+                    current.filename if current else None,
+                )
+            items.append(
+                SearchDocumentItem(**response.model_dump(), extrait=extrait)
+            )
+        return PaginatedSearchDocuments(
             items=items, total=total, page=page, page_size=page_size
         )
 
@@ -1262,6 +1480,376 @@ class DocumentService:
                 "date_modification": now,
             },
             event,
+        )
+
+    # -- Historique de traçabilité (lecture seule, Member 2) ----------------
+
+    @staticmethod
+    def _history_event_response(
+        row: dict[str, Any],
+    ) -> HistoryEventResponse:
+        """Événement → réponse API, re-sanitisé à la lecture.
+
+        Les événements sont sanitisés à l'écriture ; ce second passage
+        (idempotent) garantit qu'aucune valeur sensible ne pourrait
+        fuiter même si une collection était polluée.
+        """
+        changes = row.get("changes")
+        extras = row.get("extras")
+        return HistoryEventResponse(
+            event_id=str(row.get("event_id") or ""),
+            document_id=str(row.get("document_id") or ""),
+            document_version=row.get("document_version"),
+            actor_id=row.get("actor_id"),
+            action=str(row.get("action") or ""),
+            field_name=row.get("field_name"),
+            previous_value=sanitize_value(row.get("previous_value")),
+            new_value=sanitize_value(row.get("new_value")),
+            changes=(
+                sanitize_value(changes) if isinstance(changes, dict)
+                else None
+            ),
+            outcome=str(row.get("outcome") or "success"),
+            provider=row.get("provider"),
+            model_id=row.get("model_id"),
+            analysis_outcome=row.get("analysis_outcome"),
+            confidence=row.get("confidence"),
+            suggestion_id=row.get("suggestion_id"),
+            human_decision=row.get("human_decision"),
+            extras=(
+                sanitize_value(extras) if isinstance(extras, dict) else {}
+            ),
+            date_creation=(
+                row.get("date_creation") or datetime.now(timezone.utc)
+            ),
+        )
+
+    @staticmethod
+    def _date_range(
+        date_debut: Optional[date], date_fin: Optional[date]
+    ) -> Optional[dict[str, Any]]:
+        """Bornes de dates de création, ``date_fin`` inclusive (UTC)."""
+        if not date_debut and not date_fin:
+            return None
+        rng: dict[str, Any] = {}
+        if date_debut:
+            rng["$gte"] = datetime(
+                date_debut.year, date_debut.month, date_debut.day,
+                tzinfo=timezone.utc,
+            )
+        if date_fin:
+            rng["$lt"] = (
+                datetime(
+                    date_fin.year, date_fin.month, date_fin.day,
+                    tzinfo=timezone.utc,
+                )
+                + timedelta(days=1)
+            )
+        return rng
+
+    def list_history(
+        self,
+        document_id: str,
+        page: int = 1,
+        page_size: int = 20,
+        action: Optional[str] = None,
+        date_debut: Optional[date] = None,
+        date_fin: Optional[date] = None,
+        viewer_id: Optional[str] = None,
+        is_admin: bool = False,
+    ) -> PaginatedHistory:
+        """Consultation paginée de la traçabilité (lecture seule).
+
+        - ``document_history_events`` est la source unique : aucune
+          double écriture, aucun événement ancien modifié.
+        - 404 cross-user (jamais 403) via les règles de propriété.
+        - Du plus récent au plus ancien, tri stable (_id en tie-break).
+        """
+        doc = self._load_visible(document_id, viewer_id, is_admin)
+        if page < 1:
+            page = 1
+        if page_size < 1 or page_size > 100:
+            page_size = 20
+
+        query: dict[str, Any] = {"document_id": doc["_id"]}
+        if action:
+            valid_actions = {a.value for a in HistoryAction}
+            if action not in valid_actions:
+                raise DocumentValidationError(
+                    "Action d'historique invalide."
+                )
+            query["action"] = action
+        date_range = self._date_range(date_debut, date_fin)
+        if date_range:
+            query["date_creation"] = date_range
+
+        collection = self.db[EVENTS_COLLECTION]
+        total = collection.count_documents(query)
+        rows = collection.find(
+            query,
+            sort=[("date_creation", DESCENDING), ("_id", DESCENDING)],
+            skip=(page - 1) * page_size,
+            limit=page_size,
+        )
+        items = [self._history_event_response(row) for row in rows]
+        return PaginatedHistory(
+            items=items, total=total, page=page, page_size=page_size
+        )
+
+    # -- Validation définitive (Member 2) -----------------------------------
+
+    def _current_validation(self, doc: dict[str, Any]) -> str:
+        """Statut de validation (les anciens documents valent pending)."""
+        value = doc.get("validation_status")
+        return value if value in VALIDATION_STATUTS else VALIDATION_PENDING
+
+    def _validation_response(
+        self, doc: dict[str, Any], changed: bool
+    ) -> ValidationResponse:
+        return ValidationResponse(
+            document_id=str(doc["_id"]),
+            validation_status=self._current_validation(doc),
+            validated_by=doc.get("validated_by"),
+            validated_at=doc.get("validated_at"),
+            rejection_reason=doc.get("rejection_reason"),
+            changed=changed,
+        )
+
+    def _require_validatable(self, doc: dict[str, Any]) -> None:
+        """Gardes communes (409/422) avant validation ou rejet.
+
+        - document supprimé → 409 ;
+        - vérification Member 1 non terminée → 409 ;
+        - champs obligatoires manquants / invalides (recontrôlés au
+          moment de la validation, les metadata ont pu changer) → 422.
+        """
+        if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
+            raise DocumentValidationConflictError(
+                "Document supprimé : validation impossible."
+            )
+        statut_verification = (
+            doc.get("statut_verification") or STATUT_NON_VERIFI
+        )
+        if statut_verification not in (STATUT_COMPLET, STATUT_CORRIGE):
+            raise DocumentValidationConflictError(
+                "Vérification non terminée : validation impossible."
+            )
+        analysis = self._analyse_metadata(doc)
+        if analysis["champs_manquants"]:
+            raise MandatoryFieldMissingError(analysis["champs_manquants"][0])
+        if analysis["champs_invalides"]:
+            raise DocumentFieldInvalidError(analysis["champs_invalides"][0])
+
+    def _write_validation(
+        self,
+        doc: dict[str, Any],
+        target: str,
+        fields: dict[str, Any],
+        event: HistoryEvent,
+    ) -> ValidationResponse:
+        """Écrit l'état cible + son événement (CAS idempotent).
+
+        Si l'état cible est déjà atteint (course avec une écriture
+        concurrente), rien n'est écrit et aucun événement n'est produit :
+        une double validation n'a jamais de doublon d'historique.
+        """
+        try:
+            updated = self._write_atomic(
+                doc,
+                fields,
+                event,
+                extra_filter={"validation_status": {"$ne": target}},
+            )
+        except HistoryWriteError:
+            fresh = self.document_dao.find_by_id(str(doc["_id"]))
+            if fresh is not None and (
+                self._current_validation(fresh) == target
+            ):
+                return self._validation_response(fresh, changed=False)
+            raise
+        return self._validation_response(updated or doc, changed=True)
+
+    @staticmethod
+    def _validation_event(
+        doc: dict[str, Any],
+        action: HistoryAction,
+        previous: str,
+        new: str,
+        actor_id: Optional[str],
+        changes: dict[str, Any],
+        extras: dict[str, Any],
+        now: datetime,
+    ) -> HistoryEvent:
+        """Événement de cycle de vie de la validation.
+
+        ``validated`` est l'action réservée Member 2 : construite
+        directement (jamais via ``HistoryService.build_event``, qui la
+        refuse) ; rejet et réouverture utilisent ``status_changed`` avec
+        ``extras.domaine="validation"`` pour rester non ambiguës.
+        """
+        return HistoryEvent(
+            event_id=str(uuid.uuid4()),
+            document_id=str(doc["_id"]),
+            action=action,
+            actor_id=actor_id,
+            document_version=doc.get("current_version"),
+            previous_value=previous,
+            new_value=new,
+            changes=changes,
+            provider="manual",
+            extras=extras,
+            date_creation=now,
+        )
+
+    def validate_document(
+        self,
+        document_id: str,
+        validated_by: Optional[str] = None,
+        viewer_id: Optional[str] = None,
+        is_admin: bool = False,
+    ) -> ValidationResponse:
+        """Validation définitive (idempotence : jamais de doublon)."""
+        doc = self._load_visible(document_id, viewer_id, is_admin)
+        previous = self._current_validation(doc)
+        # Un document supprimé n'est jamais validable, même déjà validé
+        # (le garde-fou prime sur l'idempotence).
+        if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
+            raise DocumentValidationConflictError(
+                "Document supprimé : validation impossible."
+            )
+        if previous == VALIDATION_VALIDATED:
+            return self._validation_response(doc, changed=False)
+        self._require_validatable(doc)
+        now = datetime.now(timezone.utc)
+        fields: dict[str, Any] = {
+            "validation_status": VALIDATION_VALIDATED,
+            "validated_by": validated_by,
+            "validated_at": now,
+            "rejection_reason": None,
+        }
+        event = self._validation_event(
+            doc,
+            HistoryAction.VALIDATED,
+            previous,
+            VALIDATION_VALIDATED,
+            validated_by,
+            changes={
+                "validation_status": {
+                    "previous": previous,
+                    "new": VALIDATION_VALIDATED,
+                }
+            },
+            extras={"resultat": "validated"},
+            now=now,
+        )
+        return self._write_validation(
+            doc, VALIDATION_VALIDATED, fields, event
+        )
+
+    def reject_document(
+        self,
+        document_id: str,
+        motif: Optional[str] = None,
+        rejected_by: Optional[str] = None,
+        viewer_id: Optional[str] = None,
+        is_admin: bool = False,
+    ) -> ValidationResponse:
+        """Rejet avec motif obligatoire (422 si absent ou vide)."""
+        doc = self._load_visible(document_id, viewer_id, is_admin)
+        clean_motif = motif.strip()[:1000] if isinstance(motif, str) else ""
+        if not clean_motif:
+            raise DocumentValidationError("Le motif de rejet est requis.")
+        # Même garde prioritaire que la validation : un document
+        # supprimé n'est jamais rejetable, même déjà rejeté.
+        if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
+            raise DocumentValidationConflictError(
+                "Document supprimé : validation impossible."
+            )
+        previous = self._current_validation(doc)
+        if previous == VALIDATION_REJECTED:
+            return self._validation_response(doc, changed=False)
+        self._require_validatable(doc)
+        now = datetime.now(timezone.utc)
+        fields: dict[str, Any] = {
+            "validation_status": VALIDATION_REJECTED,
+            "validated_by": rejected_by,
+            "validated_at": now,
+            "rejection_reason": clean_motif,
+        }
+        event = self._validation_event(
+            doc,
+            HistoryAction.STATUS_CHANGED,
+            previous,
+            VALIDATION_REJECTED,
+            rejected_by,
+            changes={
+                "validation_status": {
+                    "previous": previous,
+                    "new": VALIDATION_REJECTED,
+                },
+                "rejection_reason": {
+                    "previous": doc.get("rejection_reason"),
+                    "new": clean_motif,
+                },
+            },
+            extras={
+                "domaine": "validation",
+                "resultat": "rejected",
+                "motif": clean_motif,
+            },
+            now=now,
+        )
+        return self._write_validation(
+            doc, VALIDATION_REJECTED, fields, event
+        )
+
+    def reopen_document(
+        self,
+        document_id: str,
+        reopened_by: Optional[str] = None,
+        viewer_id: Optional[str] = None,
+        is_admin: bool = False,
+    ) -> ValidationResponse:
+        """Rouvre une validation (rejected/validated → pending)."""
+        doc = self._load_visible(document_id, viewer_id, is_admin)
+        if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
+            raise DocumentValidationConflictError(
+                "Document supprimé : validation impossible."
+            )
+        previous = self._current_validation(doc)
+        if previous == VALIDATION_PENDING:
+            return self._validation_response(doc, changed=False)
+        now = datetime.now(timezone.utc)
+        fields: dict[str, Any] = {
+            "validation_status": VALIDATION_PENDING,
+            "validated_by": None,
+            "validated_at": None,
+            "rejection_reason": None,
+        }
+        event = self._validation_event(
+            doc,
+            HistoryAction.STATUS_CHANGED,
+            previous,
+            VALIDATION_PENDING,
+            reopened_by,
+            changes={
+                "validation_status": {
+                    "previous": previous,
+                    "new": VALIDATION_PENDING,
+                },
+                "rejection_reason": {
+                    "previous": doc.get("rejection_reason"),
+                    "new": None,
+                },
+            },
+            extras={
+                "domaine": "validation",
+                "resultat": "reopened",
+            },
+            now=now,
+        )
+        return self._write_validation(
+            doc, VALIDATION_PENDING, fields, event
         )
 
 

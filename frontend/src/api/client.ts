@@ -16,6 +16,12 @@ import type {
   ListCategoriesOptions,
   GedDocument,
   PaginatedDocuments,
+  PaginatedSearchDocuments,
+  SearchDocumentsOptions,
+  PaginatedHistory,
+  DocumentHistoryOptions,
+  ValidationResponse,
+  DashboardStatsResponse,
   DocumentUpdateRequest,
   ListDocumentsOptions,
   DocumentVersion,
@@ -279,6 +285,86 @@ class ApiClient {
     if (options.owner_id) params.set('owner_id', options.owner_id);
     if (options.include_deleted) params.set('include_deleted', 'true');
     return this.request<PaginatedDocuments>(`/documents?${params.toString()}`);
+  }
+
+  /** Recherche avancée paginée (Member 2) : q + filtres + tri déterministe. */
+  async searchDocuments(
+    page = 1,
+    pageSize = 20,
+    options: SearchDocumentsOptions = {}
+  ): Promise<PaginatedSearchDocuments> {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
+    if (options.q) params.set('q', options.q);
+    if (options.category_id) params.set('category_id', options.category_id);
+    if (options.statut) params.set('statut', options.statut);
+    if (options.statut_validation) {
+      params.set('statut_validation', options.statut_validation);
+    }
+    if (options.statut_analyse) {
+      params.set('statut_analyse', options.statut_analyse);
+    }
+    if (options.date_debut) params.set('date_debut', options.date_debut);
+    if (options.date_fin) params.set('date_fin', options.date_fin);
+    if (options.owner_id) params.set('owner_id', options.owner_id);
+    if (options.sort) params.set('sort', options.sort);
+    if (options.order) params.set('order', options.order);
+    return this.request<PaginatedSearchDocuments>(
+      `/documents/search?${params.toString()}`
+    );
+  }
+
+  /** Historique de traçabilité paginé d'un document (lecture seule). */
+  async getDocumentHistory(
+    documentId: string,
+    page = 1,
+    pageSize = 20,
+    options: DocumentHistoryOptions = {}
+  ): Promise<PaginatedHistory> {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    });
+    if (options.action) params.set('action', options.action);
+    if (options.date_debut) params.set('date_debut', options.date_debut);
+    if (options.date_fin) params.set('date_fin', options.date_fin);
+    return this.request<PaginatedHistory>(
+      `/documents/${documentId}/history?${params.toString()}`
+    );
+  }
+
+  /** Validation définitive (permission documents:validate). */
+  async validateDocument(documentId: string): Promise<ValidationResponse> {
+    return this.request<ValidationResponse>(
+      `/documents/${documentId}/validate`,
+      { method: 'POST' }
+    );
+  }
+
+  /** Rejet avec motif obligatoire (permission documents:validate). */
+  async rejectDocument(
+    documentId: string,
+    motif: string
+  ): Promise<ValidationResponse> {
+    return this.request<ValidationResponse>(
+      `/documents/${documentId}/reject`,
+      { method: 'POST', body: JSON.stringify({ motif }) }
+    );
+  }
+
+  /** Réouverture d'une validation (retour à « pending »). */
+  async reopenDocument(documentId: string): Promise<ValidationResponse> {
+    return this.request<ValidationResponse>(
+      `/documents/${documentId}/reopen`,
+      { method: 'POST' }
+    );
+  }
+
+  /** Statistiques du tableau de bord, calculées en base (Member 2). */
+  async getDashboardStats(): Promise<DashboardStatsResponse> {
+    return this.request<DashboardStatsResponse>('/dashboard/stats');
   }
 
   async getDocument(documentId: string): Promise<GedDocument> {

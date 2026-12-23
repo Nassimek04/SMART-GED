@@ -15,6 +15,10 @@ _ROLE_PERMISSIONS: dict[UserRole, frozenset[Permission]] = {
             Permission.DOCUMENTS_READ,
             Permission.DOCUMENTS_WRITE,
             Permission.DOCUMENTS_DELETE,
+            # Validation définitive : GED_USER ne valide que SES
+            # documents (la portée propriétaire est appliquée par le
+            # service, jamais par la matrice) ; ADMIN valide tout.
+            Permission.DOCUMENTS_VALIDATE,
         }
     ),
 }

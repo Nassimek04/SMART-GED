@@ -1,31 +1,54 @@
-/** Tableau de bord administrateur : accès rapides + statistiques réelles. */
+/** Tableau de bord administrateur : statistiques réelles + accès rapides. */
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { DashboardLink } from '../components/DashboardLink';
 import { Icon } from '../components/Icon';
+import { StatsPanel } from '../components/StatsPanel';
 import { WorkspaceHeader } from '../components/WorkspaceHeader';
-import { apiClient } from '../api/client';
+import { apiClient, ApiError } from '../api/client';
+import type { DashboardStatsResponse } from '../types';
 
 export function AdminDashboard() {
   const { user, hasPermission } = useAuth();
-  const [stats, setStats] = useState<{ users: number | null; documents: number | null }>({ users: null, documents: null });
+  const [userCount, setUserCount] = useState<number | null>(null);
+  const [stats, setStats] = useState<DashboardStatsResponse | null>(null);
+  const [statsLoading, setStatsLoading] = useState(true);
+  const [statsError, setStatsError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [users, documents] = await Promise.all([
-          apiClient.listUsers(1, 1),
-          apiClient.listDocuments(1, 1),
-        ]);
-        if (!cancelled) setStats({ users: users.total, documents: documents.total });
+        const users = await apiClient.listUsers(1, 1);
+        if (!cancelled) setUserCount(users.total);
       } catch {
-        /* Statistiques indisponibles : affichage « — » conservé. */
+        /* Compteur utilisateurs indisponible : affichage « — » conservé. */
       }
     })();
     return () => { cancelled = true; };
   }, []);
+
+  const loadStats = useCallback(async () => {
+    setStatsLoading(true);
+    setStatsError(null);
+    try {
+      const data = await apiClient.getDashboardStats();
+      setStats(data);
+    } catch (err) {
+      setStatsError(
+        err instanceof ApiError
+          ? err.message
+          : 'Statistiques indisponibles pour le moment.'
+      );
+    } finally {
+      setStatsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadStats();
+  }, [loadStats]);
 
   if (!user) {
     return null;
@@ -38,13 +61,23 @@ export function AdminDashboard() {
         <dl className="stats-grid" aria-label="Statistiques">
           <div className="stat-card">
             <dt><span className="tile-icon"><Icon name="users" /></span> Utilisateurs</dt>
-            <dd className="stat-value">{stats.users ?? '—'}</dd>
+            <dd className="stat-value">{userCount ?? '—'}</dd>
           </div>
           <div className="stat-card">
             <dt><span className="tile-icon"><Icon name="file" /></span> Documents</dt>
-            <dd className="stat-value">{stats.documents ?? '—'}</dd>
+            <dd className="stat-value">{stats?.total_documents ?? '—'}</dd>
           </div>
         </dl>
+
+        <section className="workspace-section" aria-labelledby="stats-title">
+          <h2 id="stats-title">Aperçu de l’espace</h2>
+          <StatsPanel
+            stats={stats}
+            loading={statsLoading}
+            error={statsError}
+            onRetry={() => void loadStats()}
+          />
+        </section>
 
         <section className="workspace-section" aria-labelledby="sections-title">
           <h2 id="sections-title">Accès rapides</h2>

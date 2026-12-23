@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from pymongo import DESCENDING
+from pymongo import ASCENDING, DESCENDING
 from pymongo.database import Database
 
 from app.modules.documents.model import STATUT_ACTIF, STATUT_SUPPRIME
@@ -16,6 +16,17 @@ from app.modules.documents.model import STATUT_ACTIF, STATUT_SUPPRIME
 
 DOCUMENTS_COLLECTION = "documents"
 VERSIONS_COLLECTION = "document_versions"
+ANALYSES_COLLECTION = "document_analyses"
+
+# Clés d'entités de l'analyse (AnalysisEntities, Sprint 4).
+ANALYSIS_ENTITY_KEYS = (
+    "dates",
+    "montants",
+    "emails",
+    "telephones",
+    "numeros",
+    "pourcentages",
+)
 
 
 def _to_object_id(value: Any) -> Optional[ObjectId]:
@@ -26,6 +37,226 @@ def _to_object_id(value: Any) -> Optional[ObjectId]:
         return ObjectId(str(value))
     except (InvalidId, TypeError):
         return None
+
+
+# ---------------------------------------------------------------------------
+# Recherche avancée (Member 2) : pipelines d'agrégation déterministes.
+#
+# Les expressions sont évaluées côté serveur ($regexMatch, $objectToArray,
+# $convert) : le texte complet ne transite jamais par l'API, seul un
+# extrait court est construit après coup sur la page courante.
+# ---------------------------------------------------------------------------
+
+
+def _regex(pattern: str) -> dict[str, Any]:
+    """Filtre regex insensible à la casse (motif déjà échappé)."""
+    return {"$regex": pattern, "$options": "i"}
+
+
+def _as_string(expr: Any) -> Any:
+    """Expression aggregation → chaîne, sans jamais lever d'erreur.
+
+    Tableaux joints par espace, objets → "", nul/absent → "".
+    """
+    joined = {
+        "$reduce": {
+            "input": expr,
+            "initialValue": "",
+            "in": {
+                "$concat": [
+                    "$$value",
+                    " ",
+                    {"$convert": {"input": "$$this", "to": "string",
+                                  "onError": ""}},
+                ]
+            },
+        }
+    }
+    return {
+        "$ifNull": [
+            {"$cond": [
+                {"$isArray": expr},
+                joined,
+                {"$cond": [
+                    {"$eq": [{"$type": expr}, "object"]},
+                    "",
+                    {"$convert": {"input": expr, "to": "string",
+                                  "onError": ""}},
+                ]},
+            ]},
+            "",
+        ]
+    }
+
+
+def _contains(expr: Any, pattern: str) -> dict[str, Any]:
+    """``$regexMatch`` insensible à la casse sur l'expression en texte."""
+    return {
+        "$regexMatch": {
+            "input": _as_string(expr),
+            "regex": pattern,
+            "options": "i",
+        }
+    }
+
+
+def _dict_values_contain(field: str, pattern: str) -> dict[str, Any]:
+    """``$expr`` : au moins une valeur du sous-objet ``field`` correspond."""
+    return {
+        "$anyElementTrue": {
+            "$map": {
+                "input": {"$objectToArray": {"$ifNull": [f"${field}", {}]}},
+                "as": "kv",
+                "in": _contains("$$kv.v", pattern),
+            }
+        }
+    }
+
+
+def _search_or_clauses(pattern: str) -> list[dict[str, Any]]:
+    """Clauses ``$or`` d'une requête ``q`` (après lookups).
+
+    Couvre : titre, description, valeurs de metadata, nom de fichier de
+    la version courante, texte extrait / résumé / mots-clés / entités de
+    l'analyse de la version courante.
+    """
+    clauses: list[dict[str, Any]] = [
+        {"titre": _regex(pattern)},
+        {"description": _regex(pattern)},
+        {"$expr": _dict_values_contain("metadata", pattern)},
+        {"version_courante.filename": _regex(pattern)},
+        {"analyse.texte_extrait": _regex(pattern)},
+        {"analyse.resume": _regex(pattern)},
+        {"analyse.mots_cles": _regex(pattern)},
+    ]
+    for key in ANALYSIS_ENTITY_KEYS:
+        clauses.append({f"analyse.entites.{key}": _regex(pattern)})
+    return clauses
+
+
+def _first(path: str, default: Any) -> dict[str, Any]:
+    """Première valeur d'un champ issu d'un ``$lookup`` (tableau 0/1)."""
+    return {"$ifNull": [{"$first": {"$ifNull": [path, []]}}, default]}
+
+
+def _score_expr(pattern: str) -> dict[str, Any]:
+    """Score de pertinence déterministe (somme de poids).
+
+    titre 5 · nom de fichier 4 · description 3 · texte extrait 3 ·
+    résumé 2 · mots-clés 2 · metadata 2 · entités 1 (par famille).
+    """
+    def weighted(expr: Any, weight: int) -> dict[str, Any]:
+        return {"$cond": [_contains(expr, pattern), weight, 0]}
+
+    def array_weighted(expr: Any, weight: int) -> dict[str, Any]:
+        return {
+            "$cond": [
+                {
+                    "$anyElementTrue": {
+                        "$map": {
+                            "input": {"$ifNull": [expr, []]},
+                            "as": "item",
+                            "in": _contains("$$item", pattern),
+                        }
+                    }
+                },
+                weight,
+                0,
+            ]
+        }
+
+    def dict_weighted(path: str, weight: int) -> dict[str, Any]:
+        return {
+            "$cond": [
+                {
+                    "$anyElementTrue": {
+                        "$map": {
+                            "input": {
+                                "$objectToArray": {"$ifNull": [path, {}]}
+                            },
+                            "as": "kv",
+                            "in": _contains("$$kv.v", pattern),
+                        }
+                    }
+                },
+                weight,
+                0,
+            ]
+        }
+
+    entities_total = {
+        "$add": [
+            array_weighted(_first(f"$analyse.entites.{key}", []), 1)
+            for key in ANALYSIS_ENTITY_KEYS
+        ]
+    }
+    return {
+        "$add": [
+            weighted("$titre", 5),
+            weighted(_first("$version_courante.filename", ""), 4),
+            weighted("$description", 3),
+            weighted(_first("$analyse.texte_extrait", ""), 3),
+            dict_weighted("$metadata", 2),
+            weighted(_first("$analyse.resume", ""), 2),
+            array_weighted(_first("$analyse.mots_cles", []), 2),
+            entities_total,
+        ]
+    }
+
+
+def current_file_lookup() -> dict[str, Any]:
+    """``$lookup`` de la version courante du document (0 ou 1)."""
+    return {
+        "$lookup": {
+            "from": VERSIONS_COLLECTION,
+            "let": {"doc_id": "$_id", "doc_version": "$current_version"},
+            "pipeline": [
+                {"$match": {"$expr": {"$and": [
+                    {"$eq": ["$document_id", "$$doc_id"]},
+                    {"$eq": ["$version", "$$doc_version"]},
+                ]}}},
+                {"$project": {
+                    "_id": 1,
+                    "document_id": 1,
+                    "version": 1,
+                    "file_id": 1,
+                    "filename": 1,
+                    "content_type": 1,
+                    "size": 1,
+                    "sha256": 1,
+                    "commentaire": 1,
+                    "uploaded_by": 1,
+                    "date_creation": 1,
+                }},
+            ],
+            "as": "version_courante",
+        }
+    }
+
+
+def current_analysis_lookup() -> dict[str, Any]:
+    """``$lookup`` de l'analyse de la version courante (0 ou 1)."""
+    return {
+        "$lookup": {
+            "from": ANALYSES_COLLECTION,
+            "let": {"doc_id": "$_id", "doc_version": "$current_version"},
+            "pipeline": [
+                {"$match": {"$expr": {"$and": [
+                    {"$eq": ["$document_id", "$$doc_id"]},
+                    {"$eq": ["$version", "$$doc_version"]},
+                ]}}},
+                {"$project": {
+                    "_id": 0,
+                    "statut": 1,
+                    "texte_extrait": 1,
+                    "resume": 1,
+                    "mots_cles": 1,
+                    "entites": 1,
+                }},
+            ],
+            "as": "analyse",
+        }
+    }
 
 
 class DocumentDAO:
@@ -121,6 +352,82 @@ class DocumentDAO:
             )
         )
 
+    def search(
+        self,
+        base_filter: dict[str, Any],
+        q: Optional[str] = None,
+        statut_analyse: Optional[str] = None,
+        sort: str = "date_creation",
+        order: Optional[str] = None,
+        skip: int = 0,
+        limit: int = 20,
+    ) -> "tuple[list[dict[str, Any]], int]":
+        """Recherche avancée paginée (une seule agrégation ``$facet``).
+
+        - ``base_filter`` : propriété/statuts/filtres construits par le
+          service (jamais de requête brute côté routeur).
+        - ``q`` : correspondances sur les champs du document, le nom de
+          fichier de la version courante et l'analyse de la version
+          courante ; tri par pertinence déterministe (score, date, _id).
+        - sans ``q`` : tri ``sort`` (``date_creation`` ou ``titre``) avec
+          tie-breaks stables (_id en dernier) — jamais d'ordre unstable.
+        - ``statut_analyse`` : filtre sur le statut de l'analyse de la
+          version courante.
+
+        Retourne ``(documents, total)`` ; les documents portent les
+        champs temporaires ``version_courante`` et ``analyse`` (projetés
+        uniquement pour l'extrait et le fichier courant).
+        """
+        pipeline: list[dict[str, Any]] = [{"$match": dict(base_filter or {})}]
+        pipeline.append(current_file_lookup())
+        pipeline.append(current_analysis_lookup())
+        if statut_analyse:
+            pipeline.append({"$match": {"analyse.statut": statut_analyse}})
+
+        if q:
+            pattern = re.escape(q)
+            pipeline.append({"$match": {"$or": _search_or_clauses(pattern)}})
+            pipeline.append(
+                {"$addFields": {"_relevance": _score_expr(pattern)}}
+            )
+            # $sort en agrégation exige un document (ordre = ordre d'insertion).
+            sort_spec = {
+                "_relevance": DESCENDING,
+                "date_creation": DESCENDING,
+                "_id": DESCENDING,
+            }
+        elif sort == "titre":
+            direction = ASCENDING if (order or "asc") == "asc" else DESCENDING
+            sort_spec = {
+                "titre": direction,
+                "date_creation": DESCENDING,
+                "_id": DESCENDING,
+            }
+        else:
+            direction = DESCENDING if (order or "desc") == "desc" else ASCENDING
+            sort_spec = {
+                "date_creation": direction,
+                "_id": direction,
+            }
+
+        pipeline.append({"$sort": sort_spec})
+        pipeline.append({
+            "$facet": {
+                "items": [
+                    {"$skip": max(0, skip)},
+                    {"$limit": max(1, limit)},
+                ],
+                "total": [{"$count": "count"}],
+            }
+        })
+        result = list(self.collection.aggregate(pipeline))
+        if not result:
+            return [], 0
+        facet = result[0]
+        total_rows = facet.get("total") or []
+        total = int(total_rows[0]["count"]) if total_rows else 0
+        return list(facet.get("items") or []), total
+
     def update(
         self, document_id: Any, fields: dict[str, Any]
     ) -> Optional[dict[str, Any]]:
@@ -131,7 +438,10 @@ class DocumentDAO:
         return self.collection.find_one({"_id": oid})
 
     def update_if_no_pending(
-        self, document_id: Any, fields: dict[str, Any]
+        self,
+        document_id: Any,
+        fields: dict[str, Any],
+        extra_filter: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Écriture atomique conditionnée à l'absence de pending history.
 
@@ -139,14 +449,21 @@ class DocumentDAO:
         ``_pending_history_event`` n'existe ; un écrivain concurrent
         perd la course (retour ``None``, rien n'est écrit) au lieu
         d'écraser l'événement en attente d'un autre écrivain.
+
+        ``extra_filter`` (optionnel) est ajouté au filtre : la validation
+        l'utilise pour n'appliquer l'état cible qu'une seule fois
+        (idempotence face à une écriture concurrente).
         """
         oid = _to_object_id(document_id)
         if oid is None:
             return None
-        result = self.collection.update_one(
-            {"_id": oid, "_pending_history_event": {"$exists": False}},
-            {"$set": fields},
-        )
+        query: dict[str, Any] = {
+            "_id": oid,
+            "_pending_history_event": {"$exists": False},
+        }
+        if extra_filter:
+            query.update(extra_filter)
+        result = self.collection.update_one(query, {"$set": fields})
         if getattr(result, "matched_count", 1) == 0:
             return None
         return self.collection.find_one({"_id": oid})

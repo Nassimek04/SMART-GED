@@ -89,7 +89,8 @@ export type Permission =
   | 'categories:write'
   | 'documents:read'
   | 'documents:write'
-  | 'documents:delete';
+  | 'documents:delete'
+  | 'documents:validate';
 
 export interface PermissionsResponse {
   role: UserRole;
@@ -176,6 +177,8 @@ export interface DocumentVersion {
   date_creation: string;
 }
 
+export type ValidationStatus = 'pending' | 'validated' | 'rejected';
+
 /** Nom choisi pour éviter la collision avec le type DOM `Document`. */
 export interface GedDocument {
   id: string;
@@ -186,6 +189,12 @@ export interface GedDocument {
   metadata: Record<string, unknown>;
   statut: 'actif' | 'supprime';
   statut_verification?: string | null;
+  // Validation définitive (Member 2) : les anciens documents sans champ
+  // sont exposés par le backend comme « pending ».
+  validation_status?: ValidationStatus | string | null;
+  validated_by?: string | null;
+  validated_at?: string | null;
+  rejection_reason?: string | null;
   current_version: number;
   date_creation: string;
   date_modification: string;
@@ -252,6 +261,115 @@ export interface ListDocumentsOptions {
   category_id?: string;
   owner_id?: string;
   include_deleted?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Recherche avancée, historique, validation et tableau de bord (Member 2)
+// ---------------------------------------------------------------------------
+
+/** Document d'un résultat de recherche, avec un extrait court (jamais le texte complet). */
+export interface SearchDocument extends GedDocument {
+  extrait?: string | null;
+}
+
+export interface PaginatedSearchDocuments {
+  items: SearchDocument[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface SearchDocumentsOptions {
+  q?: string;
+  category_id?: string;
+  statut?: string;
+  statut_validation?: ValidationStatus | string;
+  statut_analyse?: AnalysisStatus | string;
+  date_debut?: string;
+  date_fin?: string;
+  owner_id?: string;
+  sort?: string;
+  order?: string;
+}
+
+export interface HistoryEvent {
+  event_id: string;
+  document_id: string;
+  document_version: number | null;
+  actor_id: string | null;
+  action: string;
+  field_name: string | null;
+  previous_value: unknown;
+  new_value: unknown;
+  changes: Record<string, unknown> | null;
+  outcome: string;
+  provider: string | null;
+  model_id: string | null;
+  analysis_outcome: string | null;
+  confidence: number | null;
+  suggestion_id: string | null;
+  human_decision: string | null;
+  extras: Record<string, unknown>;
+  date_creation: string;
+}
+
+export interface PaginatedHistory {
+  items: HistoryEvent[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface DocumentHistoryOptions {
+  action?: string;
+  date_debut?: string;
+  date_fin?: string;
+}
+
+export interface ValidationResponse {
+  document_id: string;
+  validation_status: ValidationStatus | string;
+  validated_by: string | null;
+  validated_at: string | null;
+  rejection_reason: string | null;
+  /** false = état cible déjà atteint (aucune écriture, aucun événement). */
+  changed: boolean;
+}
+
+export interface CategoryCount {
+  category_id: string | null;
+  nom: string;
+  count: number;
+}
+
+export interface RecentDocument {
+  id: string;
+  titre: string;
+  statut: string;
+  validation_status: string;
+  category_id: string | null;
+  date_creation: string;
+}
+
+export interface MonthCount {
+  mois: string;
+  count: number;
+}
+
+export interface DashboardStatsResponse {
+  perimetre: string;
+  total_documents: number;
+  documents_actifs: number;
+  /** ADMIN uniquement ; null pour un GED_USER. */
+  documents_supprimes: number | null;
+  par_categorie: CategoryCount[];
+  par_statut_validation: Record<string, number>;
+  par_statut_analyse: Record<string, number>;
+  documents_sans_analyse: number;
+  taille_totale_octets: number;
+  documents_recents: RecentDocument[];
+  activite_recente: HistoryEvent[];
+  uploads_par_mois: MonthCount[];
 }
 
 // ---------------------------------------------------------------------------

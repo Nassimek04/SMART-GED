@@ -45,6 +45,11 @@ class DocumentVerificationError(DocumentError):
     """Erreur de vérification de document (422)."""
 
 
+class DocumentValidationConflictError(DocumentError):
+    """Validation impossible dans l'état courant (409) : document
+    supprimé ou vérification Member 1 non terminée."""
+
+
 class MandatoryFieldMissingError(DocumentVerificationError):
     """Champ obligatoire manquant dans les metadata (422)."""
 
