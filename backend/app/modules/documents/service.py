@@ -41,6 +41,11 @@ from app.modules.documents.exceptions import (
     UnsupportedFileTypeError,
     VersionConflictError,
 )
+from app.modules.documents.history import (
+    HistoryAction,
+    HistoryService,
+    HistoryWriteError,
+)
 from app.modules.documents.model import (
     ALLOWED_CONTENT_TYPES,
     ALLOWED_EXTENSIONS,
@@ -231,6 +236,37 @@ class DocumentService:
         self._version_dao = None
         self._category_dao = None
         self._fs = None
+        self._history_service = None
+
+    @property
+    def history_service(self) -> HistoryService:
+        if self._history_service is None:
+            self._history_service = HistoryService(self.db)
+        return self._history_service
+
+    def _write_atomic(self, doc: dict, fields: dict, event) -> dict:
+        """Écriture métier + pending atomiques, protégée en concurrence.
+
+        Drain d'abord tout pending préexistant (jamais écrasé) ; écriture
+        conditionnelle CAS (``update_if_no_pending``) : si un écrivain
+        concurrent a posé son pending entre la lecture et l'écriture,
+        l'opération est refusée (``HistoryWriteError`` → 503) sans rien
+        appliquer — le client retente avec un état frais, donc des
+        valeurs ``previous`` correctes. Le drainage de l'événement de
+        l'opération est best-effort : un échec laisse le pending
+        récupérable, l'issue métier déjà appliquée est préservée.
+        """
+        fields = self.history_service.prepare_atomic_fields(doc, fields, event)
+        updated = self.document_dao.update_if_no_pending(str(doc["_id"]), fields)
+        if updated is None:
+            fresh = self.document_dao.find_by_id(str(doc["_id"]))
+            if fresh is not None:
+                self.history_service.reconcile_document(fresh)
+            raise HistoryWriteError(
+                "Mise à jour concurrente détectée : réessayez l'opération."
+            )
+        self.history_service.drain_event(event)
+        return updated
 
     @property
     def db(self):
@@ -583,6 +619,19 @@ class DocumentService:
             self._delete_gridfs_file(file_id)
             raise
 
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                event_id=self.history_service.deterministic_id(
+                    "imported", str(doc["_id"]), 1
+                ),
+                document_id=str(doc["_id"]),
+                action=HistoryAction.IMPORTED,
+                actor_id=uploaded_by,
+                document_version=1,
+                provider="manual",
+                extras={"sha256": sha256, "filename": filename},
+            )
+        )
         return self._to_response(
             Document.from_mongo(doc),
             DocumentVersion.from_mongo(version),
@@ -710,7 +759,45 @@ class DocumentService:
         if updated_by is not None:
             fields["updated_by"] = updated_by
 
-        updated = self.document_dao.update(document_id, fields)
+        # Traçabilité : diff par champ (aucun événement si rien ne change).
+        changes: dict[str, Any] = {}
+        old_metadata = dict(doc.get("metadata") or {})
+        for key in ("titre", "description"):
+            if key in fields and fields[key] != doc.get(key):
+                changes[key] = {
+                    "previous": doc.get(key), "new": fields[key]}
+        if new_category_id != doc.get("category_id"):
+            changes["category_id"] = {
+                "previous": doc.get("category_id"),
+                "new": new_category_id,
+            }
+        for key in set(old_metadata) | set(validated_metadata):
+            old_v, new_v = old_metadata.get(key), validated_metadata.get(key)
+            if key not in old_metadata or key not in validated_metadata or (
+                old_v != new_v or type(old_v) is not type(new_v)
+            ):
+                changes[f"metadata.{key}"] = {
+                    "previous": old_v if key in old_metadata else None,
+                    "new": new_v if key in validated_metadata else None,
+                }
+        event = None
+        if changes:
+            action = (
+                HistoryAction.CATEGORY_CHANGED
+                if "category_id" in changes
+                else HistoryAction.METADATA_UPDATED
+            )
+            event = self.history_service.build_event(
+                document_id=str(doc["_id"]),
+                action=action,
+                actor_id=updated_by,
+                document_version=doc.get("current_version"),
+                changes=changes,
+                provider="manual",
+            )
+            updated = self._write_atomic(doc, fields, event)
+        else:
+            updated = self.document_dao.update(document_id, fields)
         if not updated:
             raise DocumentNotFoundError("Document introuvable.")
         return self._to_response(
@@ -786,6 +873,19 @@ class DocumentService:
             self._delete_gridfs_file(file_id)
             raise
 
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                event_id=self.history_service.deterministic_id(
+                    "version_added", str(doc["_id"]), next_version
+                ),
+                document_id=str(doc["_id"]),
+                action=HistoryAction.VERSION_ADDED,
+                actor_id=uploaded_by,
+                document_version=next_version,
+                provider="manual",
+                extras={"sha256": sha256, "filename": filename},
+            )
+        )
         return self._version_response(DocumentVersion.from_mongo(version))
 
     def list_versions(
@@ -860,6 +960,24 @@ class DocumentService:
             self.version_dao.delete(version.get("_id"))
             raise
 
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                event_id=self.history_service.deterministic_id(
+                    "version_restored", str(doc["_id"]), next_version,
+                    version_number,
+                ),
+                document_id=str(doc["_id"]),
+                action=HistoryAction.VERSION_RESTORED,
+                actor_id=restored_by,
+                document_version=next_version,
+                previous_value=version_number,
+                provider="manual",
+                extras={
+                    "restored_from_version": version_number,
+                    "sha256": old.get("sha256", ""),
+                },
+            )
+        )
         return self._version_response(DocumentVersion.from_mongo(version))
 
     # -- Téléchargement ------------------------------------------------------
@@ -1017,7 +1135,21 @@ class DocumentService:
 
     def demarrer_verification(self, document_id, initiated_by, viewer_id=None, is_admin=False):
         doc = self._load_for_verification(document_id, viewer_id or initiated_by, is_admin)
-        self.document_dao.update(document_id, {"statut_verification": STATUT_EN_COURS, "date_modification": datetime.now(timezone.utc)})
+        event = self.history_service.build_event(
+            document_id=str(doc["_id"]),
+            action=HistoryAction.VERIFICATION_STARTED,
+            actor_id=initiated_by,
+            document_version=doc.get("current_version"),
+            previous_value=doc.get("statut_verification"),
+            new_value=STATUT_EN_COURS,
+            provider="manual",
+        )
+        self._write_atomic(
+            doc,
+            {"statut_verification": STATUT_EN_COURS,
+             "date_modification": datetime.now(timezone.utc)},
+            event,
+        )
         analysis = self._analyse_metadata(doc)
         return {"document_id": str(doc["_id"]), "statut_verification": STATUT_EN_COURS,
                 "categorie": analysis["category_nom"] or "libre",
@@ -1028,7 +1160,21 @@ class DocumentService:
         doc = self._load_for_verification(document_id, viewer_id, is_admin)
         analysis = self._analyse_metadata(doc)
         sv = self._derive_statut_verification(analysis)
-        updated = self.document_dao.update(document_id, {"statut_verification": sv, "date_modification": datetime.now(timezone.utc)})
+        fields: dict[str, Any] = {"statut_verification": sv, "date_modification": datetime.now(timezone.utc)}
+        event = None
+        if sv != (doc.get("statut_verification") or STATUT_NON_VERIFI):
+            event = self.history_service.build_event(
+                document_id=str(doc["_id"]),
+                action=HistoryAction.VERIFICATION_COMPLETED,
+                actor_id=viewer_id,
+                document_version=doc.get("current_version"),
+                previous_value=doc.get("statut_verification"),
+                new_value=sv,
+                provider="manual",
+            )
+            updated = self._write_atomic(doc, fields, event)
+        else:
+            updated = self.document_dao.update(document_id, fields)
         return self._verification_result(updated or doc, analysis, sv)
 
     def get_verification_status(self, document_id, viewer_id=None, is_admin=False) -> VerificationResultResponse:
@@ -1060,10 +1206,22 @@ class DocumentService:
                 statut_verification=doc.get("statut_verification") or STATUT_NON_VERIFI,
                 verification=self._verification_result(doc, self._analyse_metadata(doc)))
         metadata[field_name] = validated
-        self._track_verification_change(document_id, field_name, old_value, validated, corrected_by)
-        updated = self.document_dao.update(document_id, {
+        # Ordre corrigé : écriture métier + intention d'événement atomiques
+        # (pending embarqué), track matérialisé ensuite par le drainage.
+        # Un échec de mise à jour ne produit donc aucun événement "success".
+        event = self.history_service.build_event(
+            document_id=str(doc["_id"]),
+            action=HistoryAction.FIELD_CORRECTED,
+            actor_id=corrected_by,
+            document_version=doc.get("current_version"),
+            field_name=field_name,
+            previous_value=old_value,
+            new_value=validated,
+            provider="manual",
+        )
+        updated = self._write_atomic(doc, {
             "metadata": metadata, "statut_verification": STATUT_NON_VERIFI,
-            "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc)})
+            "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc)}, event)
         updated = updated or {**doc, "metadata": metadata}
         return CorrectionResponse(success=True, changed=True, document_id=str(doc["_id"]), field=field_name,
             value=validated, previous_value=old_value, message=f"Champ '{field.libelle}' corrigé avec succès.",
@@ -1084,11 +1242,26 @@ class DocumentService:
         if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
             raise DocumentNotFoundError("Document introuvable.")
         now = datetime.now(timezone.utc)
-        self.document_dao.soft_delete(
-            document_id,
-            deleted_at=now,
-            deleted_by=deleted_by,
-            date_modification=now,
+        event = self.history_service.build_event(
+            document_id=str(doc["_id"]),
+            action=HistoryAction.DELETED,
+            actor_id=deleted_by,
+            document_version=doc.get("current_version"),
+            previous_value=doc.get("statut", STATUT_ACTIF),
+            new_value=STATUT_SUPPRIME,
+            provider="manual",
+        )
+        # Même écriture atomique/CAS que les autres opérations (refus si
+        # un pending antérieur est irrécupérable, jamais écrasé).
+        self._write_atomic(
+            doc,
+            {
+                "statut": STATUT_SUPPRIME,
+                "deleted_at": now,
+                "deleted_by": deleted_by,
+                "date_modification": now,
+            },
+            event,
         )
 
 

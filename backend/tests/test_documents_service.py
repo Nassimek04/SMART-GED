@@ -903,7 +903,7 @@ class TestUpdate:
             is_admin=True,
         )
 
-        sets = env.docs.update_one.call_args.args[1]["$set"]
+        sets = next(c.args[1]["$set"] for c in env.docs.update_one.call_args_list if "$set" in c.args[1])
         assert sets["titre"] == "Nouveau titre"
         assert sets["metadata"] == {"projet": "PFA"}
         assert sets["updated_by"] == "admin-1"
@@ -952,7 +952,7 @@ class TestUpdate:
             is_admin=True,
         )
 
-        sets = env.docs.update_one.call_args.args[1]["$set"]
+        sets = next(c.args[1]["$set"] for c in env.docs.update_one.call_args_list if "$set" in c.args[1])
         assert sets["metadata"]["numero"] == "F-9"
         assert response.metadata["numero"] == "F-9"
 
@@ -1193,7 +1193,7 @@ class TestSoftDelete:
             viewer_id="admin-1", is_admin=True,
         )
 
-        args, update = env.docs.update_one.call_args.args
+        args, update = next(c.args for c in env.docs.update_one.call_args_list if "$set" in c.args[1])
         assert update["$set"]["statut"] == "supprime"
         assert update["$set"]["deleted_by"] == "admin-1"
         # Ni version ni fichier supprimés physiquement
@@ -1257,7 +1257,7 @@ class TestVerificationCorrection:
         simulate_mongo_update(env, base)
         r = DocumentService().verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False)
         assert r.verifie is True and r.statut_verification == "complet" and r.statut == "actif"
-        sets = env.docs.update_one.call_args.args[1]["$set"]
+        sets = next(c.args[1]["$set"] for c in env.docs.update_one.call_args_list if "$set" in c.args[1])
         assert "statut" not in sets and sets["statut_verification"] == "complet"
 
     def test_verify_missing_obligatory_is_incomplet(self, env):
@@ -1283,7 +1283,7 @@ class TestVerificationCorrection:
         assert r.success and r.changed and r.previous_value is None and r.statut_verification == "non_verifie"
         track = env.db["document_verification_tracks"].insert_one.call_args.args[0]
         assert track["changed_by"] == "user-1" and track["new_value"] == "F-42" and track["field_name"] == "numero"
-        sets = env.docs.update_one.call_args_list[-1].args[1]["$set"]
+        sets = next(c.args[1]["$set"] for c in env.docs.update_one.call_args_list if "$set" in c.args[1])
         assert sets["metadata"]["numero"] == "F-42"
 
     def test_corriger_unknown_field_no_modification(self, env):

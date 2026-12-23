@@ -118,6 +118,26 @@ def _ensure_indexes(database: Database) -> None:
     database["document_analyses"].create_index(
         [("predicted_category_id", ASCENDING)]
     )
+    # Traçabilité globale (HistoriqueModification) : append-only,
+    # event_id unique (idempotence), tri chronologique par document.
+    database["document_history_events"].create_index(
+        [("event_id", ASCENDING)],
+        unique=True,
+    )
+    database["document_history_events"].create_index(
+        [("document_id", ASCENDING), ("date_creation", ASCENDING)]
+    )
+    database["document_history_pending"].create_index(
+        [("event_id", ASCENDING)],
+        unique=True,
+    )
+    # Idempotence du rejeu des tracks de correction (anciens docs sans
+    # event_id : index sparse toléré).
+    database["document_verification_tracks"].create_index(
+        [("event_id", ASCENDING)],
+        unique=True,
+        sparse=True,
+    )
 
 
 def get_gridfs() -> GridFS:

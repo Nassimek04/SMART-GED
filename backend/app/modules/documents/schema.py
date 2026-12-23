@@ -105,6 +105,33 @@ class VerificationStatusResponse(VerificationResultResponse):
     """Statut de vérification courant (sans relancer l'analyse, sauf champs)."""
 
 
+class HistoryEventResponse(BaseModel):
+    """Événement de traçabilité (contrat de lecture, Member 2).
+
+    ``validated`` est réservé à la validation définitive (Member 2) :
+    aucun émetteur Member 1 ne le produit.
+    """
+
+    event_id: str
+    document_id: str
+    document_version: Optional[int] = None
+    actor_id: Optional[str] = None
+    action: str
+    field_name: Optional[str] = None
+    previous_value: Any = None
+    new_value: Any = None
+    changes: Optional[dict[str, Any]] = None
+    outcome: str = "success"
+    provider: Optional[str] = None
+    model_id: Optional[str] = None
+    analysis_outcome: Optional[str] = None
+    confidence: Optional[float] = None
+    suggestion_id: Optional[str] = None
+    human_decision: Optional[str] = None
+    extras: dict[str, Any] = Field(default_factory=dict)
+    date_creation: datetime
+
+
 class DocumentUpdate(BaseModel):
     """Payload de mise à jour partielle des métadonnées.
 
