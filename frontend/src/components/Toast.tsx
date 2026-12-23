@@ -1,6 +1,7 @@
 /** Système de notifications toast pour l'interface utilisateur */
 
-import React, { createContext, useContext, useState, useCallback, type ReactNode } from 'react';
+import { createContext, useContext, useState, useCallback, type ReactNode } from 'react';
+import { Icon, type IconName } from './Icon';
 
 export type ToastType = 'success' | 'error' | 'warning' | 'info';
 
@@ -50,34 +51,27 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 function Toast({ toast, onClose }: { toast: Toast; onClose: (id: string) => void }) {
-  const icons: Record<ToastType, string> = {
-    success: '✅',
-    error: '❌',
-    warning: '⚠️',
-    info: 'ℹ️',
-  };
-
-  const colors: Record<ToastType, string> = {
-    success: 'var(--success-color, #10b981)',
-    error: 'var(--error-color, #ef4444)',
-    warning: 'var(--warning-color, #f59e0b)',
-    info: 'var(--accent, #aa3bff)',
+  const icons: Record<ToastType, IconName> = {
+    success: 'check',
+    error: 'alert',
+    warning: 'alert',
+    info: 'info',
   };
 
   return (
     <div
-      className="toast"
-      style={{ borderLeftColor: colors[toast.type] } as React.CSSProperties}
+      className={'toast toast-' + toast.type}
       role="alert"
     >
-      <span className="toast-icon">{icons[toast.type]}</span>
+      <span className="toast-icon"><Icon name={icons[toast.type]} /></span>
       <span className="toast-message">{toast.message}</span>
       <button
+        type="button"
         className="toast-close"
         onClick={() => onClose(toast.id)}
         aria-label="Fermer"
       >
-        ✕
+        <Icon name="close" />
       </button>
     </div>
   );
@@ -89,78 +83,4 @@ export function useToast() {
     throw new Error('useToast doit être utilisé au sein d\'un ToastProvider');
   }
   return context;
-}
-
-// Ajout des styles toast
-const style = document.createElement('style');
-style.textContent = `
-  .toast-container {
-    position: fixed;
-    top: 20px;
-    right: 20px;
-    z-index: 9999;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    max-width: 400px;
-  }
-
-  .toast {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    padding: 16px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    border-left: 4px solid var(--accent);
-    box-shadow: var(--shadow);
-    animation: slideIn 0.3s ease-out;
-    min-width: 300px;
-    max-width: 400px;
-  }
-
-  @keyframes slideIn {
-    from {
-      opacity: 0;
-      transform: translateX(100%);
-    }
-    to {
-      opacity: 1;
-      transform: translateX(0);
-    }
-  }
-
-  .toast-icon {
-    font-size: 20px;
-    flex-shrink: 0;
-  }
-
-  .toast-message {
-    flex: 1;
-    font-size: 14px;
-    line-height: 1.4;
-    color: var(--text-h);
-  }
-
-  .toast-close {
-    background: none;
-    border: none;
-    cursor: pointer;
-    font-size: 16px;
-    color: var(--text);
-    opacity: 0.6;
-    padding: 0;
-    line-height: 1;
-    flex-shrink: 0;
-  }
-
-  .toast-close:hover {
-    opacity: 1;
-  }
-`;
-
-if (typeof document !== 'undefined' && !document.getElementById('toast-styles')) {
-  style.id = 'toast-styles';
-  document.head.appendChild(style);
 }
