@@ -9,20 +9,28 @@ L'analyse ne modifie JAMAIS le document, ses versions ni GridFS : seul
 """
 
 import logging
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from app.core.database import get_database, get_gridfs
 from app.modules.analysis import nlp, text_extraction
 from app.modules.analysis.dao import AnalysisDAO
+from app.core.ai_config import get_groq_settings
 from app.modules.analysis.exceptions import (
     AnalysisError,
     AnalysisInProgressError,
     AnalysisNoSuggestionError,
     AnalysisNotFoundError,
+    AnalysisStaleSuggestionError,
     AnalysisValidationError,
     OCRUnavailableError,
     UnsupportedAnalysisFormatError,
+)
+from app.modules.analysis.llm import (
+    GroqAnalysisError,
+    GroqLLMClient,
+    fuse_suggestions,
 )
 from app.modules.analysis.model import (
     ERREUR_EXTRACTION,
@@ -92,6 +100,13 @@ class AnalysisService:
         self._analysis_dao: Optional[AnalysisDAO] = None
         self._fs = None
         self._history_service: Optional[HistoryService] = None
+        self._llm_client: Optional[GroqLLMClient] = None
+
+    @property
+    def llm_client(self) -> GroqLLMClient:
+        if self._llm_client is None:
+            self._llm_client = GroqLLMClient()
+        return self._llm_client
 
     @property
     def history_service(self) -> HistoryService:
@@ -401,7 +416,7 @@ class AnalysisService:
                 method=extraction.method,
             )
 
-        # -- NLP local déterministe ----------------------------------------
+        # -- NLP hybride : Groq (si configuré) sinon déterministe -----------
         # Seules les catégories actives de la base sont candidates.
         categories = [
             Category.from_mongo(row)
@@ -411,21 +426,105 @@ class AnalysisService:
                 include_inactive=False,
             )
         ]
-        classification = nlp.classify(text, categories)
-        entities = nlp.extract_entities(text)
-        resume = nlp.summarize(text)
-        mots_cles = nlp.keywords(text)
         langue = nlp.detect_language(text)
+        run_id = uuid.uuid4().hex
+        provider = "deterministic"
+        model_id: Optional[str] = None
+        analysis_outcome = "success"
+        fallback_reason: Optional[str] = None
+        llm_duration: Optional[float] = None
+        prompt_tokens: Optional[int] = None
+        completion_tokens: Optional[int] = None
+        total_tokens: Optional[int] = None
+        evidence_map: dict[str, Any] = {}
 
-        suggested: dict[str, Any] = {}
-        if classification.predicted_category_id:
+        # Déterministe toujours calculé (fusion + candidats transparents).
+        det_classification = nlp.classify(text, categories)
+        det_entities = nlp.extract_entities(text)
+        det_suggested: dict[str, Any] = {}
+        if det_classification.predicted_category_id:
             category_doc = self.category_dao.find_by_id(
-                classification.predicted_category_id
+                det_classification.predicted_category_id
             )
             if category_doc and category_doc.get("actif", True):
-                suggested = nlp.suggest_metadata(
-                    Category.from_mongo(category_doc), entities, text
+                det_suggested = nlp.suggest_metadata(
+                    Category.from_mongo(category_doc), det_entities, text
                 )
+
+        llm_result = None
+        groq_settings = get_groq_settings()
+        if groq_settings.is_enabled:
+            try:
+                llm_result = self.llm_client.analyze(text, categories)
+            except GroqAnalysisError as exc:
+                fallback_reason = exc.reason
+                analysis_outcome = "fallback"
+        else:
+            fallback_reason = groq_settings.fallback_reason_when_disabled
+
+        suggestion_sources: dict[str, Any] = {}
+        disagreements: list[dict[str, Any]] = []
+        if llm_result is not None:
+            provider = "groq"
+            model_id = llm_result.model_id
+            analysis_outcome = "success"
+            llm_duration = llm_result.duration_seconds
+            prompt_tokens = llm_result.prompt_tokens
+            completion_tokens = llm_result.completion_tokens
+            total_tokens = llm_result.total_tokens
+            fusion = fuse_suggestions(
+                text=text,
+                categories=categories,
+                groq_result=llm_result,
+                det_suggested=det_suggested,
+                det_predicted_id=det_classification.predicted_category_id,
+            )
+            predicted_cat = next(
+                (c for c in categories
+                 if str(c.id) == fusion.predicted_category_id),
+                None,
+            )
+            confidence = (
+                llm_result.confidence
+                if fusion.category_source in ("groq", "agreement")
+                else det_classification.confidence
+            )
+            classification = type(
+                "ClassificationView", (), {
+                    "predicted_category_id": fusion.predicted_category_id,
+                    "predicted_category_name": (
+                        predicted_cat.nom if predicted_cat else None),
+                    "confidence": confidence,
+                    "candidates": det_classification.candidates,
+                },
+            )()
+            entities_dict = det_entities.to_dict()
+            _entity_key = {
+                "date": "dates", "dates": "dates",
+                "montant": "montants", "montants": "montants",
+                "email": "emails", "emails": "emails",
+                "telephone": "telephones", "telephones": "telephones",
+                "numero": "numeros", "numeros": "numeros",
+                "pourcentage": "pourcentages", "pourcentages": "pourcentages",
+            }
+            for ent in llm_result.entities:
+                key = _entity_key.get(str(ent["type"]).lower(), str(ent["type"]))
+                bucket = entities_dict.setdefault(key, [])
+                if ent["value"] not in bucket:
+                    bucket.append(ent["value"])
+            resume = llm_result.description or nlp.summarize(text)
+            mots_cles = list(llm_result.keywords) or nlp.keywords(text)
+            suggested = dict(fusion.suggested_metadata)
+            suggestion_sources = dict(fusion.sources)
+            disagreements = list(fusion.disagreements)
+            evidence_map = dict(fusion.evidence)
+        else:
+            classification = det_classification
+            entities_dict = det_entities.to_dict()
+            resume = nlp.summarize(text)
+            mots_cles = nlp.keywords(text)
+            suggested = dict(det_suggested)
+            suggestion_sources = {k: "deterministic" for k in suggested}
 
         statut = STATUT_COMPLETED
         error_code: Optional[str] = None
@@ -478,32 +577,60 @@ class AnalysisService:
                 ],
                 "resume": resume,
                 "mots_cles": mots_cles,
-                "entites": entities.to_dict(),
+                "entites": entities_dict,
                 "suggested_metadata": suggested,
                 "error_code": error_code,
                 "error_message": error_message,
                 "analyzed_by": current_user.id,
                 "date_analyse": now,
                 "date_modification": now,
+                "provider": provider,
+                "model_id": model_id,
+                "analysis_outcome": analysis_outcome,
+                "fallback_reason": fallback_reason,
+                "duration_seconds": llm_duration,
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens,
+                "evidence": evidence_map,
+                "analysis_run_id": run_id,
+                "suggestion_sources": suggestion_sources,
+                "disagreements": disagreements,
             },
         )
+        # Le run courant devient la référence atomique anti-périmée sur
+        # le document (best-effort : un échec fera échouer l'application
+        # conditionnelle plutôt qu'autoriser une suggestion périmée).
+        try:
+            self.document_dao.update(
+                document_id, {"last_analysis_run_id": run_id}
+            )
+        except Exception:
+            logger.exception(
+                "last_analysis_run_id non persisté pour le document %s.",
+                document_id,
+            )
         self.history_service.record_after_success(
             self.history_service.build_event(
                 document_id=document_id,
                 action=HistoryAction.ANALYSIS_COMPLETED,
                 actor_id=current_user.id,
                 document_version=version_number,
-                provider="deterministic",
-                model_id=None,
-                analysis_outcome=(
-                    "success" if statut == STATUT_COMPLETED else "fallback"
-                ),
+                provider=provider,
+                model_id=model_id,
+                analysis_outcome=analysis_outcome,
                 confidence=classification.confidence,
                 extras={
                     "extraction_method": extraction.method,
                     "ocr_used": extraction.ocr_used,
                     "ocr_language": extraction.ocr_language,
                     "statut": statut,
+                    "fallback_reason": fallback_reason,
+                    "duration_seconds": llm_duration,
+                    "total_tokens": total_tokens,
+                    "analysis_run_id": run_id,
+                    "suggestion_sources": suggestion_sources,
+                    "disagreements": disagreements,
                 },
             )
         )
@@ -558,6 +685,14 @@ class AnalysisService:
             raise AnalysisNoSuggestionError(
                 "Cette analyse ne contient pas de suggestion applicable."
             )
+        if (
+            options.expected_run_id is not None
+            and options.expected_run_id != analysis.analysis_run_id
+        ):
+            raise AnalysisStaleSuggestionError(
+                "Suggestion périmée : l'analyse a été relancée depuis. "
+                "Rechargez l'analyse courante avant de décider."
+            )
 
         updates: dict[str, Any] = {}
 
@@ -606,10 +741,52 @@ class AnalysisService:
         else:
             _validate_free_metadata(final_metadata)
 
+        # Revérification anti-périmée juste avant l'écriture : si l'analyse
+        # a été relancée entre le chargement et maintenant, on refuse
+        # plutôt que d'appliquer une suggestion supersédée.
+        refetched = self.analysis_dao.find(document_id, version_number)
+        if (
+            analysis.analysis_run_id
+            and isinstance(refetched, dict)
+            and refetched.get("analysis_run_id")
+            not in (None, analysis.analysis_run_id)
+        ):
+            raise AnalysisStaleSuggestionError(
+                "Suggestion périmée : l'analyse a été relancée depuis. "
+                "Rechargez l'analyse courante avant de décider."
+            )
+
+        # Réservation atomique du run (CAS) puis écriture conditionnelle
+        # au run : un rejeu concurrent ou une relance entre-temps
+        # rendent matched=0 → refus périmé, jamais d'écriture aveugle.
+        run_id_to_apply = analysis.analysis_run_id
+        if run_id_to_apply and not self.analysis_dao.claim_run(
+            document_id, version_number, run_id_to_apply
+        ):
+            raise AnalysisStaleSuggestionError(
+                "Suggestion périmée : l'analyse a été relancée depuis. "
+                "Rechargez l'analyse courante avant de décider."
+            )
+
         updates["date_modification"] = datetime.now(timezone.utc)
-        updated = self.document_dao.update(document_id, updates)
-        if updated is None:
-            raise DocumentNotFoundError("Document introuvable.")
+        if run_id_to_apply:
+            updated = self.document_dao.update_if_run(
+                document_id, updates, run_id_to_apply
+            )
+            if updated is None:
+                # Nouvelle analyse a supersédé : libérer la réservation
+                # pour ne pas bloquer de futures décisions légitimes.
+                self.analysis_dao.release_claim(
+                    document_id, version_number, run_id_to_apply
+                )
+                raise AnalysisStaleSuggestionError(
+                    "Suggestion périmée : l'analyse a été relancée depuis. "
+                    "Rechargez l'analyse courante avant de décider."
+                )
+        else:
+            updated = self.document_dao.update(document_id, updates)
+            if updated is None:
+                raise DocumentNotFoundError("Document introuvable.")
 
         applied_changes = {
             key: {"previous": document.get(key), "new": value}
@@ -623,10 +800,11 @@ class AnalysisService:
                 actor_id=current_user.id,
                 document_version=version_number,
                 changes=applied_changes,
-                provider="deterministic",
-                model_id=None,
+                provider=analysis.provider or "deterministic",
+                model_id=analysis.model_id,
                 suggestion_id=self.history_service.deterministic_id(
-                    "suggestion", str(document["_id"]), version_number
+                    "suggestion", str(document["_id"]), version_number,
+                    analysis.analysis_run_id or "",
                 ),
                 human_decision="accepted",
             )
@@ -640,3 +818,53 @@ class AnalysisService:
             DocumentVersion.from_mongo(current_version_doc),
         )
         return response, analysis
+
+    def reject_suggestion(
+        self, document_id: str, current_user: User, options
+    ):
+        """Rejet explicite de la suggestion courante (décision humaine).
+
+        Ne modifie ni le document ni l'analyse : seul un événement de
+        traçabilité ``suggestion_rejected`` est enregistré. Protégé
+        contre les suggestions périmées via ``expected_run_id``.
+        """
+        document = self._load_visible_document(document_id, current_user)
+        version_number = int(document.get("current_version", 1))
+        stored = self.analysis_dao.find(document_id, version_number)
+        if stored is None:
+            raise AnalysisNotFoundError(
+                "Aucune analyse n'existe pour ce document."
+            )
+        analysis = self._to_analysis(stored)
+        if (
+            options.expected_run_id is not None
+            and options.expected_run_id != analysis.analysis_run_id
+        ):
+            raise AnalysisStaleSuggestionError(
+                "Suggestion périmée : l'analyse a été relancée depuis. "
+                "Rechargez l'analyse courante avant de décider."
+            )
+        if analysis.analysis_run_id and not self.analysis_dao.claim_run(
+            document_id, version_number, analysis.analysis_run_id
+        ):
+            raise AnalysisStaleSuggestionError(
+                "Suggestion périmée : l'analyse a été relancée depuis. "
+                "Rechargez l'analyse courante avant de décider."
+            )
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                document_id=str(document["_id"]),
+                action=HistoryAction.SUGGESTION_REJECTED,
+                actor_id=current_user.id,
+                document_version=version_number,
+                provider=analysis.provider or "deterministic",
+                model_id=analysis.model_id,
+                suggestion_id=self.history_service.deterministic_id(
+                    "suggestion", str(document["_id"]), version_number,
+                    analysis.analysis_run_id or "",
+                ),
+                human_decision="rejected",
+                extras={"reason": options.reason} if options.reason else {},
+            )
+        )
+        return analysis

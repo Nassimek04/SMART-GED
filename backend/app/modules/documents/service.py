@@ -1206,6 +1206,30 @@ class DocumentService:
                 statut_verification=doc.get("statut_verification") or STATUT_NON_VERIFI,
                 verification=self._verification_result(doc, self._analyse_metadata(doc)))
         metadata[field_name] = validated
+        # Décision humaine vs suggestion : si l'analyse courante avait
+        # suggéré une autre valeur pour ce champ, la correction est
+        # tracée comme correction de suggestion (pas comme acceptation).
+        human_decision = None
+        suggestion_id = None
+        try:
+            analysis_doc = self.db["document_analyses"].find_one({
+                "document_id": _to_object_id(doc["_id"]) or doc["_id"],
+                "version": int(doc.get("current_version", 1)),
+            })
+        except Exception:
+            analysis_doc = None
+        if isinstance(analysis_doc, dict):
+            suggested_meta = analysis_doc.get("suggested_metadata") or {}
+            if field_name in suggested_meta and (
+                suggested_meta[field_name] != validated
+                or type(suggested_meta[field_name]) is not type(validated)
+            ):
+                human_decision = "corrected"
+                suggestion_id = self.history_service.deterministic_id(
+                    "suggestion", str(doc["_id"]),
+                    int(doc.get("current_version", 1)),
+                    analysis_doc.get("analysis_run_id") or "",
+                )
         # Ordre corrigé : écriture métier + intention d'événement atomiques
         # (pending embarqué), track matérialisé ensuite par le drainage.
         # Un échec de mise à jour ne produit donc aucun événement "success".
@@ -1218,6 +1242,8 @@ class DocumentService:
             previous_value=old_value,
             new_value=validated,
             provider="manual",
+            human_decision=human_decision,
+            suggestion_id=suggestion_id,
         )
         updated = self._write_atomic(doc, {
             "metadata": metadata, "statut_verification": STATUT_NON_VERIFI,

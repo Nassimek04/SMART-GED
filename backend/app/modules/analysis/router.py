@@ -21,6 +21,7 @@ from app.modules.analysis.exceptions import (
     AnalysisInProgressError,
     AnalysisNoSuggestionError,
     AnalysisNotFoundError,
+    AnalysisStaleSuggestionError,
     AnalysisValidationError,
     OCRUnavailableError,
     UnsupportedAnalysisFormatError,
@@ -32,6 +33,7 @@ from app.modules.analysis.schema import (
     ApplySuggestionResponse,
     ClassificationCandidate,
     DocumentAnalysisResponse,
+    RejectSuggestionRequest,
 )
 from app.modules.analysis.service import AnalysisService
 from app.modules.documents.exceptions import (
@@ -65,7 +67,7 @@ def handle_analysis_error(e: Exception) -> HTTPException:
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
         )
-    if isinstance(e, AnalysisInProgressError):
+    if isinstance(e, (AnalysisInProgressError, AnalysisStaleSuggestionError)):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(e)
         )
@@ -227,6 +229,35 @@ def apply_suggestion(
         )
         return ApplySuggestionResponse(
             document=document, analysis=_to_response(analysis)
+        )
+    except Exception as e:
+        raise handle_analysis_error(e) from None
+
+
+@router.post(
+    "/{document_id}/analysis/reject-suggestion",
+    response_model=DocumentAnalysisResponse,
+    summary="Rejeter explicitement la suggestion d'analyse",
+)
+def reject_suggestion(
+    document_id: str,
+    body: Optional[RejectSuggestionRequest] = None,
+    current_user: User = Depends(
+        require_permission("documents:write")
+    ),
+) -> DocumentAnalysisResponse:
+    """Enregistre le rejet humain de la suggestion courante.
+
+    Ne modifie ni le document ni l'analyse ; seule la décision est
+    tracée (`suggestion_rejected`). ``409`` si `expected_run_id` ne
+    correspond plus à l'analyse courante (suggestion périmée).
+    """
+    options = body if body is not None else RejectSuggestionRequest()
+    try:
+        return _to_response(
+            AnalysisService().reject_suggestion(
+                document_id, current_user, options
+            )
         )
     except Exception as e:
         raise handle_analysis_error(e) from None

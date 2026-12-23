@@ -25,6 +25,10 @@ class AnalysisNoSuggestionError(AnalysisError):
     """Aucune suggestion applicable sur ce document (422)."""
 
 
+class AnalysisStaleSuggestionError(AnalysisError):
+    """Suggestion périmée (run différent de l'analyse courante) (409)."""
+
+
 class UnsupportedAnalysisFormatError(AnalysisError):
     """Format ne permettant aucune extraction (415)."""
 

@@ -151,6 +151,26 @@ class DocumentDAO:
             return None
         return self.collection.find_one({"_id": oid})
 
+    def update_if_run(
+        self, document_id: Any, fields: dict[str, Any], run_id: str
+    ) -> Optional[dict[str, Any]]:
+        """Écriture conditionnée au run d'analyse courant du document.
+
+        Le filtre exige ``last_analysis_run_id == run_id`` : si une
+        analyse plus récente a été persistée entre la lecture de la
+        suggestion et la décision, rien n'est écrit (retour ``None``).
+        """
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return None
+        result = self.collection.update_one(
+            {"_id": oid, "last_analysis_run_id": run_id},
+            {"$set": fields},
+        )
+        if getattr(result, "matched_count", 1) == 0:
+            return None
+        return self.collection.find_one({"_id": oid})
+
     def soft_delete(
         self,
         document_id: Any,
