@@ -16,6 +16,7 @@ from app.modules.analysis.model import (
     OCR_TIMEOUT_SECONDS,
     ERREUR_OCR_UNAVAILABLE,
 )
+from app.modules.analysis.preprocessing import preprocess_image
 
 try:  # pragma: no cover - import défensif (dépendance installée)
     import pytesseract
@@ -123,7 +124,10 @@ def extract_from_image(data: bytes) -> OcrResult:
 
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            image = _prepare_image(opened)
+            try:
+                image = preprocess_image(opened)
+            except Exception:
+                image = _prepare_image(opened)
             text = pytesseract.image_to_string(  # type: ignore[union-attr]
                 image,
                 lang=language,
