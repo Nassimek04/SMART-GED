@@ -39,3 +39,15 @@ class VersionConflictError(DocumentError):
 
 class GridFSOperationError(DocumentError):
     """Échec d'écriture/lecture GridFS (503)."""
+
+
+class DocumentVerificationError(DocumentError):
+    """Erreur de vérification de document (422)."""
+
+
+class MandatoryFieldMissingError(DocumentVerificationError):
+    """Champ obligatoire manquant dans les metadata (422)."""
+
+
+class DocumentFieldInvalidError(DocumentVerificationError):
+    """Valeur de champ invalide selon la définition de la catégorie (422)."""
