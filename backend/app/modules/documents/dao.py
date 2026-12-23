@@ -130,28 +130,52 @@ class DocumentDAO:
         self.collection.update_one({"_id": oid}, {"$set": fields})
         return self.collection.find_one({"_id": oid})
 
+    def update_if_no_pending(
+        self, document_id: Any, fields: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Écriture atomique conditionnée à l'absence de pending history.
+
+        Compare-and-swap : le filtre exige qu'aucun
+        ``_pending_history_event`` n'existe ; un écrivain concurrent
+        perd la course (retour ``None``, rien n'est écrit) au lieu
+        d'écraser l'événement en attente d'un autre écrivain.
+        """
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return None
+        result = self.collection.update_one(
+            {"_id": oid, "_pending_history_event": {"$exists": False}},
+            {"$set": fields},
+        )
+        if getattr(result, "matched_count", 1) == 0:
+            return None
+        return self.collection.find_one({"_id": oid})
+
     def soft_delete(
         self,
         document_id: Any,
         deleted_at: Any,
         deleted_by: Optional[str],
         date_modification: Any,
+        pending_history_event: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
-        """Suppression logique : statut=supprime, le document reste en base."""
+        """Suppression logique : statut=supprime, le document reste en base.
+
+        ``pending_history_event`` (optionnel) est écrit dans le même
+        ``$set`` atomique que la suppression elle-même.
+        """
         oid = _to_object_id(document_id)
         if oid is None:
             return None
-        self.collection.update_one(
-            {"_id": oid},
-            {
-                "$set": {
-                    "statut": STATUT_SUPPRIME,
-                    "deleted_at": deleted_at,
-                    "deleted_by": deleted_by,
-                    "date_modification": date_modification,
-                }
-            },
-        )
+        set_fields: dict[str, Any] = {
+            "statut": STATUT_SUPPRIME,
+            "deleted_at": deleted_at,
+            "deleted_by": deleted_by,
+            "date_modification": date_modification,
+        }
+        if pending_history_event is not None:
+            set_fields["_pending_history_event"] = pending_history_event
+        self.collection.update_one({"_id": oid}, {"$set": set_fields})
         return self.collection.find_one({"_id": oid})
 
     def delete(self, document_id: Any) -> None:

@@ -1,5 +1,30 @@
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
+from app.core.database import get_database
+from app.modules.documents.history import HistoryService
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Démarrage : réconciliation des événements history en attente.
+
+    Best-effort : un échec (base indisponible…) est journalisé sans
+    empêcher le démarrage — les pending seront drainés au prochain
+    toucher du document concerné.
+    """
+    try:
+        HistoryService(get_database()).reconcile_all_pending()
+    except Exception:
+        logger.warning(
+            "Réconciliation history au démarrage impossible.", exc_info=True
+        )
+    yield
 from app.modules.auth.router import router as auth_router
 from app.modules.users.router import router as users_router
 from app.modules.comptes.router import router as comptes_router
@@ -11,7 +36,8 @@ from app.modules.analysis.router import router as analysis_router
 app = FastAPI(
     title="SmartGED AI API",
     description="Système intelligent de gestion électronique des documents",
-    version="0.1.0"
+    version="0.1.0",
+    lifespan=lifespan,
 )
 
 # CORS Configuration

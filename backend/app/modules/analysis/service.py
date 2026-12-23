@@ -52,6 +52,7 @@ from app.modules.documents.model import (
     DocumentVersion,
     get_extension,
 )
+from app.modules.documents.history import HistoryAction, HistoryService
 from app.modules.documents.schema import DocumentResponse
 from app.modules.documents.service import (
     DocumentService,
@@ -90,6 +91,13 @@ class AnalysisService:
         self._category_dao: Optional[CategoryDAO] = None
         self._analysis_dao: Optional[AnalysisDAO] = None
         self._fs = None
+        self._history_service: Optional[HistoryService] = None
+
+    @property
+    def history_service(self) -> HistoryService:
+        if self._history_service is None:
+            self._history_service = HistoryService(self.db)
+        return self._history_service
 
     @property
     def db(self):
@@ -223,6 +231,19 @@ class AnalysisService:
                 "date_analyse": now,
                 "date_modification": now,
             },
+        )
+        actor_id = stored.get("analyzed_by") if isinstance(stored, dict) else None
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                document_id=str(document["_id"]),
+                action=HistoryAction.ANALYSIS_FAILED,
+                actor_id=actor_id,
+                document_version=version_number,
+                outcome="failed",
+                provider="deterministic",
+                analysis_outcome="failed",
+                extras={"error_code": error_code, "extraction_method": method},
+            )
         )
         return self._to_analysis(stored)
 
@@ -466,6 +487,26 @@ class AnalysisService:
                 "date_modification": now,
             },
         )
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                document_id=document_id,
+                action=HistoryAction.ANALYSIS_COMPLETED,
+                actor_id=current_user.id,
+                document_version=version_number,
+                provider="deterministic",
+                model_id=None,
+                analysis_outcome=(
+                    "success" if statut == STATUT_COMPLETED else "fallback"
+                ),
+                confidence=classification.confidence,
+                extras={
+                    "extraction_method": extraction.method,
+                    "ocr_used": extraction.ocr_used,
+                    "ocr_language": extraction.ocr_language,
+                    "statut": statut,
+                },
+            )
+        )
         return self._to_analysis(stored)
 
     # -- Lecture -------------------------------------------------------------
@@ -569,6 +610,27 @@ class AnalysisService:
         updated = self.document_dao.update(document_id, updates)
         if updated is None:
             raise DocumentNotFoundError("Document introuvable.")
+
+        applied_changes = {
+            key: {"previous": document.get(key), "new": value}
+            for key, value in updates.items()
+            if key != "date_modification"
+        }
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                document_id=str(document["_id"]),
+                action=HistoryAction.SUGGESTION_APPLIED,
+                actor_id=current_user.id,
+                document_version=version_number,
+                changes=applied_changes,
+                provider="deterministic",
+                model_id=None,
+                suggestion_id=self.history_service.deterministic_id(
+                    "suggestion", str(document["_id"]), version_number
+                ),
+                human_decision="accepted",
+            )
+        )
 
         current_version_doc = self.version_dao.find(
             updated["_id"], int(updated.get("current_version", 1))
