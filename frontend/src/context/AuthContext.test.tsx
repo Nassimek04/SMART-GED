@@ -50,6 +50,7 @@ function PermissionsTestComponent() {
 describe('AuthContext', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    try { sessionStorage.clear(); } catch { /* ignore */ }
   });
 
   test('initial state is loading then not authenticated', async () => {

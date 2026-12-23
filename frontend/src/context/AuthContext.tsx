@@ -6,6 +6,8 @@ import type { UserResponse, AuthContextType, Permission } from '../types';
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+export const TOKEN_KEY = 'smartged_token';
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserResponse | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -13,12 +15,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [permissions, setPermissions] = useState<Permission[]>([]);
 
-  // Vérifier si un token existe en mémoire au chargement
+  // Le token est conservé dans sessionStorage (portée de l'onglet) afin
+  // qu'un rechargement ne déconnecte pas l'utilisateur. La session est
+  // revalidée auprès du backend (getMe) à chaque restauration.
   useEffect(() => {
-    // Pour cette première version, on ne persiste pas le token
-    // Après rechargement, l'utilisateur doit se reconnecter
-    // TODO: Implémenter une stratégie de persistance sécurisée (httpOnly cookie, etc.)
-    setIsLoading(false);
+    let stored: string | null = null;
+    try { stored = sessionStorage.getItem(TOKEN_KEY); } catch { stored = null; }
+    if (!stored) {
+      setIsLoading(false);
+      return;
+    }
+    void (async () => {
+      try {
+        apiClient.setToken(stored);
+        const me = await apiClient.getMe();
+        if (!me) throw new Error('Session invalide');
+        setToken(stored);
+        setUser(me);
+        setIsAuthenticated(true);
+        try {
+          const permissionsResponse = await apiClient.getMyPermissions();
+          setPermissions(permissionsResponse?.permissions ?? []);
+        } catch {
+          setPermissions([]);
+        }
+      } catch {
+        setToken(null);
+        setUser(null);
+        setIsAuthenticated(false);
+        setPermissions([]);
+        apiClient.setToken(null);
+        try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
+      } finally {
+        setIsLoading(false);
+      }
+    })();
   }, []);
 
   // Efface la session en mémoire (logout ou erreur d'authentification)
@@ -28,6 +59,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsAuthenticated(false);
     setPermissions([]);
     apiClient.setToken(null);
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ }
   };
 
   const login = async (email: string, password: string) => {
@@ -38,6 +70,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setToken(access_token);
       apiClient.setToken(access_token);
+      try { sessionStorage.setItem(TOKEN_KEY, access_token); } catch { /* ignore */ }
 
       // Récupérer les infos utilisateur
       const userData = await apiClient.getMe();

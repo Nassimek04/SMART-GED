@@ -16,8 +16,11 @@ app = FastAPI(
 # CORS Configuration
 origins = [
     "http://localhost:5173",  # Vite dev server default
+    "http://127.0.0.1:5173",
     "http://localhost:5174",  # Alternative Vite port
+    "http://127.0.0.1:5174",
     "http://localhost:3000",  # Common React dev port
+    "http://127.0.0.1:3000",
 ]
 
 app.add_middleware(
