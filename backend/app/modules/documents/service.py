@@ -22,6 +22,7 @@ from pymongo.errors import DuplicateKeyError
 from app.core.database import get_database, get_gridfs
 from app.modules.analysis.dao import AnalysisDAO
 from app.modules.analysis.model import STATUTS as ANALYSIS_STATUTS
+from app.modules.analysis.processing import request_fields
 from app.modules.categories.dao import CategoryDAO
 from app.modules.categories.exceptions import CategoryNotFoundError
 from app.modules.categories.model import Category, CategoryFieldType
@@ -411,11 +412,18 @@ class DocumentService:
         return versions
 
     def _current_analysis_statuses(self, docs: list[dict[str, Any]]) -> dict[tuple[str, int], str]:
-        if not docs:
-            return {}
-        return AnalysisDAO(self.db).find_statuses([
-            (doc["_id"], int(doc.get("current_version", 1))) for doc in docs
-        ])
+        managed = {}
+        legacy = []
+        for doc in docs:
+            version = int(doc.get("current_version", 1))
+            job = doc.get("processing") or {}
+            if job.get("version") == version:
+                managed[(str(doc["_id"]), version)] = job["state"]
+            else:
+                legacy.append((doc["_id"], version))
+        if legacy:
+            managed.update(AnalysisDAO(self.db).find_statuses(legacy))
+        return managed
 
     def _to_current_response(self, doc: dict[str, Any]) -> DocumentResponse:
         document = Document.from_mongo(doc)
@@ -635,6 +643,7 @@ class DocumentService:
             "metadata": validated_metadata,
             "statut": STATUT_ACTIF,
             "current_version": 1,
+            "processing": request_fields(1, uploaded_by),
             "date_creation": now,
             "date_modification": now,
             "created_by": uploaded_by,
@@ -1130,13 +1139,11 @@ class DocumentService:
             raise
 
         try:
-            updated = self.document_dao.update(
+            updated = self.document_dao.update_if_no_pending(
                 document_id,
-                {
-                    "current_version": next_version,
-                    "date_modification": now,
-                    "updated_by": uploaded_by,
-                },
+                self._activation_fields(next_version, uploaded_by, now),
+                extra_filter={"current_version": next_version - 1, "statut": STATUT_ACTIF},
+                increment={"metadata_revision": 1},
             )
             if not updated:
                 raise DocumentNotFoundError("Document introuvable.")
@@ -1220,13 +1227,11 @@ class DocumentService:
             ) from exc
 
         try:
-            updated = self.document_dao.update(
+            updated = self.document_dao.update_if_no_pending(
                 document_id,
-                {
-                    "current_version": next_version,
-                    "date_modification": now,
-                    "updated_by": restored_by,
-                },
+                self._activation_fields(next_version, restored_by, now),
+                extra_filter={"current_version": next_version - 1, "statut": STATUT_ACTIF},
+                increment={"metadata_revision": 1},
             )
             if not updated:
                 raise DocumentNotFoundError("Document introuvable.")
@@ -1253,6 +1258,23 @@ class DocumentService:
             )
         )
         return self._version_response(DocumentVersion.from_mongo(version))
+
+    @staticmethod
+    def _activation_fields(version, actor_id, now):
+        return {
+            "current_version": version,
+            "processing": request_fields(version, actor_id),
+            "processing_retry_keys": [],
+            "statut_verification": STATUT_NON_VERIFI,
+            "validation_status": VALIDATION_PENDING,
+            "validated_by": None,
+            "validated_at": None,
+            "rejection_reason": None,
+            "last_analysis_run_id": None,
+            "last_claim_token": None,
+            "date_modification": now,
+            "updated_by": actor_id,
+        }
 
     # -- Téléchargement ------------------------------------------------------
 
@@ -1407,6 +1429,14 @@ class DocumentService:
             raise DocumentNotFoundError("Document introuvable.")
         return doc
 
+    @staticmethod
+    def _verification_filter(doc):
+        return {
+            "statut": STATUT_ACTIF,
+            "current_version": doc.get("current_version"),
+            **_revision_filter(int(doc.get("metadata_revision") or 0)),
+        }
+
     def demarrer_verification(self, document_id, initiated_by, viewer_id=None, is_admin=False):
         doc = self._load_for_verification(document_id, viewer_id or initiated_by, is_admin)
         event = self.history_service.build_event(
@@ -1423,6 +1453,7 @@ class DocumentService:
             {"statut_verification": STATUT_EN_COURS,
              "date_modification": datetime.now(timezone.utc)},
             event,
+            extra_filter=self._verification_filter(doc),
         )
         analysis = self._analyse_metadata(doc)
         return {"document_id": str(doc["_id"]), "statut_verification": STATUT_EN_COURS,
@@ -1446,9 +1477,12 @@ class DocumentService:
                 new_value=sv,
                 provider="manual",
             )
-            updated = self._write_atomic(doc, fields, event)
+            updated = self._write_atomic(
+                doc, fields, event, extra_filter=self._verification_filter(doc),
+            )
         else:
-            updated = self.document_dao.update(document_id, fields)
+            # The stored verification status is already the desired value.
+            updated = doc
         return self._verification_result(updated or doc, analysis, sv)
 
     def get_verification_status(self, document_id, viewer_id=None, is_admin=False) -> VerificationResultResponse:
@@ -1497,10 +1531,9 @@ class DocumentService:
         human_decision = None
         suggestion_id = None
         try:
-            analysis_doc = self.db["document_analyses"].find_one({
-                "document_id": _to_object_id(doc["_id"]) or doc["_id"],
-                "version": int(doc.get("current_version", 1)),
-            })
+            analysis_doc = AnalysisDAO(self.db).find(
+                doc["_id"], int(doc.get("current_version", 1)),
+            )
         except Exception:
             analysis_doc = None
         if isinstance(analysis_doc, dict):

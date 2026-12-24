@@ -216,42 +216,44 @@ class AnalysisService:
         error_code: str,
         message: str,
         method: str = METHODE_UNSUPPORTED,
+        *,
+        actor_id=None,
+        publish=None,
     ) -> Any:
         """Persiste un échec d'analyse (statut ``failed``) et le retourne."""
         now = datetime.now(timezone.utc)
         version_number = int(version_doc["version"])
-        stored = self._upsert(
-            str(document["_id"]),
-            version_number,
-            {
-                "file_id": version_doc.get("file_id"),
-                "filename": version_doc.get("filename") or "",
-                "content_type": version_doc.get("content_type") or "",
-                "statut": STATUT_FAILED,
-                "extraction_method": method,
-                "ocr_used": False,
-                "ocr_language": None,
-                "texte_extrait": None,
-                "texte_tronque": False,
-                "text_length": 0,
-                "langue_detectee": LANGUE_UNKNOWN,
-                "predicted_category_id": None,
-                "predicted_category_name": None,
-                "classification_confidence": 0.0,
-                "classification_candidates": [],
-                "resume": None,
-                "mots_cles": [],
-                "entites": dict(EMPTY_ENTITES),
-                "suggested_metadata": {},
-                "error_code": error_code,
-                "error_message": message,
-                "date_analyse": now,
-                "date_modification": now,
-            },
-        )
-        actor_id = stored.get("analyzed_by") if isinstance(stored, dict) else None
-        self.history_service.record_after_success(
-            self.history_service.build_event(
+        payload = {
+            "file_id": version_doc.get("file_id"),
+            "filename": version_doc.get("filename") or "",
+            "content_type": version_doc.get("content_type") or "",
+            "statut": STATUT_FAILED,
+            "extraction_method": method,
+            "ocr_used": False,
+            "ocr_language": None,
+            "texte_extrait": None,
+            "texte_tronque": False,
+            "text_length": 0,
+            "langue_detectee": LANGUE_UNKNOWN,
+            "predicted_category_id": None,
+            "predicted_category_name": None,
+            "classification_confidence": 0.0,
+            "classification_candidates": [],
+            "resume": None,
+            "mots_cles": [],
+            "entites": dict(EMPTY_ENTITES),
+            "suggested_metadata": {},
+            "error_code": error_code,
+            "error_message": message,
+            "date_analyse": now,
+            "date_modification": now,
+        }
+        if actor_id is not None:
+            payload["analyzed_by"] = actor_id
+        if publish is None:
+            stored = self._upsert(str(document["_id"]), version_number, payload)
+            actor_id = stored.get("analyzed_by") if isinstance(stored, dict) else None
+        event = self.history_service.build_event(
                 document_id=str(document["_id"]),
                 action=HistoryAction.ANALYSIS_FAILED,
                 actor_id=actor_id,
@@ -260,8 +262,10 @@ class AnalysisService:
                 provider="deterministic",
                 analysis_outcome="failed",
                 extras={"error_code": error_code, "extraction_method": method},
-            )
         )
+        if publish is not None:
+            return publish(payload, event)
+        self.history_service.record_after_success(event)
         return self._to_analysis(stored)
 
     @staticmethod
@@ -277,6 +281,8 @@ class AnalysisService:
         document_id: str,
         current_user: User,
         version: Optional[int] = None,
+        *,
+        idempotency_key: str | None = None,
     ):
         """Lance (ou relance) l'analyse d'une version du document.
 
@@ -288,6 +294,15 @@ class AnalysisService:
         document = self._load_visible_document(document_id, current_user)
         version_doc = self._load_version(document, version)
         version_number = int(version_doc["version"])
+        if (document.get("processing") or {}).get("version") == version_number:
+            from app.modules.analysis.processing import ProcessingQueue
+
+            updated = ProcessingQueue(self.db).retry(document, current_user.id, idempotency_key)
+            if updated is None:
+                raise AnalysisInProgressError("Cette relance a déjà été demandée ou l’analyse a changé.")
+            return self._processing_status(updated, version_doc)
+        if str(version_number) in (document.get("processing_results") or {}):
+            raise AnalysisStaleSuggestionError("Seule la version courante peut être relancée.")
         filename = version_doc.get("filename") or ""
 
         # Format vérifié AVANT toute écriture (415 propre, pas d'analyse
@@ -332,7 +347,7 @@ class AnalysisService:
 
         try:
             return self._execute_analysis(
-                document, version_doc, current_user
+                document, version_doc, current_user.id
             )
         except AnalysisError:
             raise
@@ -351,13 +366,20 @@ class AnalysisService:
         self,
         document: dict[str, Any],
         version_doc: dict[str, Any],
-        current_user: User,
+        actor_id: str | None,
+        *,
+        publish=None,
     ):
         """Extraction → NLP → persistance de l'état final."""
         version_number = int(version_doc["version"])
         document_id = str(document["_id"])
         filename = version_doc.get("filename") or ""
         content_type = version_doc.get("content_type") or ""
+        def failure(code, message, method=METHODE_UNSUPPORTED):
+            return self._persist_failure(
+                document, version_doc, code, message, method,
+                actor_id=actor_id, publish=publish,
+            )
 
         # Lecture depuis GridFS : jamais un chemin fourni par le client.
         try:
@@ -365,9 +387,7 @@ class AnalysisService:
             data = grid_file.read()
         except Exception:
             logger.exception("Lecture GridFS impossible pour l'analyse.")
-            return self._persist_failure(
-                document,
-                version_doc,
+            return failure(
                 ERREUR_FILE_UNREADABLE,
                 "Impossible de lire le fichier stocké.",
             )
@@ -377,17 +397,13 @@ class AnalysisService:
                 filename, content_type, data
             )
         except UnsupportedAnalysisFormatError:
-            return self._persist_failure(
-                document,
-                version_doc,
+            return failure(
                 METHODE_UNSUPPORTED,
                 "Format ne permettant aucune analyse de texte.",
             )
         except Exception:
             logger.exception("Extraction de texte impossible.")
-            return self._persist_failure(
-                document,
-                version_doc,
+            return failure(
                 ERREUR_EXTRACTION,
                 "Impossible d'extraire le texte de ce fichier.",
             )
@@ -399,20 +415,16 @@ class AnalysisService:
             message = extraction.error_message or (
                 "Aucun texte extractible dans ce fichier."
             )
-            if code == ERREUR_OCR_UNAVAILABLE:
+            if code == ERREUR_OCR_UNAVAILABLE and publish is None:
                 # Image scannée sans OCR disponible : échec persisté puis
                 # 503 explicite (aucun faux texte).
-                self._persist_failure(
-                    document,
-                    version_doc,
+                failure(
                     ERREUR_OCR_UNAVAILABLE,
                     message,
                     method=extraction.method,
                 )
                 raise OCRUnavailableError(message)
-            return self._persist_failure(
-                document,
-                version_doc,
+            return failure(
                 code,
                 message,
                 method=extraction.method,
@@ -543,99 +555,93 @@ class AnalysisService:
             error_message = extraction.error_message
 
         now = datetime.now(timezone.utc)
-        stored = self._upsert(
-            document_id,
-            version_number,
-            {
-                "file_id": version_doc.get("file_id"),
-                "filename": filename,
-                "content_type": content_type,
-                "statut": statut,
+        payload = {
+            "file_id": version_doc.get("file_id"),
+            "filename": filename,
+            "content_type": content_type,
+            "statut": statut,
+            "extraction_method": extraction.method,
+            "ocr_used": extraction.ocr_used,
+            "ocr_language": extraction.ocr_language,
+            "texte_extrait": text,
+            "texte_tronque": extraction.truncated,
+            "text_length": len(text),
+            "langue_detectee": langue,
+            "predicted_category_id": classification.predicted_category_id,
+            "predicted_category_name": classification.predicted_category_name,
+            "classification_confidence": round(classification.confidence, 4),
+            "classification_candidates": [
+                {
+                    "category_id": candidate.category_id,
+                    "category_name": candidate.category_name,
+                    "score": candidate.score,
+                    "confidence": candidate.confidence,
+                    "matched_terms": candidate.matched_terms,
+                }
+                for candidate in classification.candidates
+            ],
+            "resume": resume,
+            "mots_cles": mots_cles,
+            "entites": entities_dict,
+            "suggested_metadata": suggested,
+            "error_code": error_code,
+            "error_message": error_message,
+            "analyzed_by": actor_id,
+            "date_analyse": now,
+            "date_modification": now,
+            "provider": provider,
+            "model_id": model_id,
+            "analysis_outcome": analysis_outcome,
+            "fallback_reason": fallback_reason,
+            "duration_seconds": llm_duration,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "evidence": evidence_map,
+            "analysis_run_id": run_id,
+            "suggestion_sources": suggestion_sources,
+            "disagreements": disagreements,
+        }
+        event = self.history_service.build_event(
+            document_id=document_id,
+            action=HistoryAction.ANALYSIS_COMPLETED,
+            actor_id=actor_id,
+            document_version=version_number,
+            provider=provider,
+            model_id=model_id,
+            analysis_outcome=analysis_outcome,
+            confidence=classification.confidence,
+            extras={
                 "extraction_method": extraction.method,
                 "ocr_used": extraction.ocr_used,
                 "ocr_language": extraction.ocr_language,
-                "texte_extrait": text,
-                "texte_tronque": extraction.truncated,
-                "text_length": len(text),
-                "langue_detectee": langue,
-                "predicted_category_id": (
-                    classification.predicted_category_id
-                ),
-                "predicted_category_name": (
-                    classification.predicted_category_name
-                ),
-                "classification_confidence": round(
-                    classification.confidence, 4
-                ),
-                "classification_candidates": [
-                    {
-                        "category_id": candidate.category_id,
-                        "category_name": candidate.category_name,
-                        "score": candidate.score,
-                        "confidence": candidate.confidence,
-                        "matched_terms": candidate.matched_terms,
-                    }
-                    for candidate in classification.candidates
-                ],
-                "resume": resume,
-                "mots_cles": mots_cles,
-                "entites": entities_dict,
-                "suggested_metadata": suggested,
-                "error_code": error_code,
-                "error_message": error_message,
-                "analyzed_by": current_user.id,
-                "date_analyse": now,
-                "date_modification": now,
-                "provider": provider,
-                "model_id": model_id,
-                "analysis_outcome": analysis_outcome,
+                "statut": statut,
                 "fallback_reason": fallback_reason,
                 "duration_seconds": llm_duration,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
                 "total_tokens": total_tokens,
-                "evidence": evidence_map,
                 "analysis_run_id": run_id,
                 "suggestion_sources": suggestion_sources,
                 "disagreements": disagreements,
             },
         )
+        if publish is not None:
+            return publish(payload, event)
+        stored = self._upsert(document_id, version_number, payload)
         # Le run courant devient la référence atomique anti-périmée sur
         # le document (best-effort : un échec fera échouer l'application
         # conditionnelle plutôt qu'autoriser une suggestion périmée).
         try:
-            self.document_dao.update(
-                document_id, {"last_analysis_run_id": run_id}
+            self.document_dao.collection.update_one(
+                {"_id": document["_id"], "current_version": version_number,
+                 "processing": {"$exists": False}},
+                {"$set": {"last_analysis_run_id": run_id}},
             )
         except Exception:
             logger.exception(
                 "last_analysis_run_id non persisté pour le document %s.",
                 document_id,
             )
-        self.history_service.record_after_success(
-            self.history_service.build_event(
-                document_id=document_id,
-                action=HistoryAction.ANALYSIS_COMPLETED,
-                actor_id=current_user.id,
-                document_version=version_number,
-                provider=provider,
-                model_id=model_id,
-                analysis_outcome=analysis_outcome,
-                confidence=classification.confidence,
-                extras={
-                    "extraction_method": extraction.method,
-                    "ocr_used": extraction.ocr_used,
-                    "ocr_language": extraction.ocr_language,
-                    "statut": statut,
-                    "fallback_reason": fallback_reason,
-                    "duration_seconds": llm_duration,
-                    "total_tokens": total_tokens,
-                    "analysis_run_id": run_id,
-                    "suggestion_sources": suggestion_sources,
-                    "disagreements": disagreements,
-                },
-            )
-        )
+        self.history_service.record_after_success(event)
         return self._to_analysis(stored)
 
     # -- Lecture -------------------------------------------------------------
@@ -649,6 +655,9 @@ class AnalysisService:
         """Analyse d'une version (défaut : courante) ; 404 si absente."""
         document = self._load_visible_document(document_id, current_user)
         version_doc = self._load_version(document, version)
+        job = document.get("processing") or {}
+        if job.get("version") == version_doc["version"] and not job.get("result_id"):
+            return self._processing_status(document, version_doc)
         stored = self.analysis_dao.find(
             document_id, int(version_doc["version"])
         )
@@ -657,6 +666,19 @@ class AnalysisService:
                 "Aucune analyse n'existe pour ce document."
             )
         return self._to_analysis(stored)
+
+    def _processing_status(self, document, version):
+        return self._to_analysis({
+            "_id": document["_id"],
+            "document_id": document["_id"],
+            "version": version["version"],
+            "file_id": version.get("file_id"),
+            "filename": version.get("filename"),
+            "content_type": version.get("content_type"),
+            "statut": document["processing"]["state"],
+            "date_creation": version.get("date_creation"),
+            "date_modification": document.get("date_modification"),
+        })
 
     # -- Application d'une suggestion ---------------------------------------
 

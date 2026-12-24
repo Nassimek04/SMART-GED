@@ -12,6 +12,7 @@ from bson.errors import InvalidId
 from pymongo.database import Database
 
 from app.modules.analysis.model import ANALYSES_COLLECTION
+from app.modules.analysis.processing import RESULTS_COLLECTION
 
 # Une réservation de run plus ancienne que ce délai est considérée
 # abandonnée (process interrompu entre claim et écriture) : un nouveau
@@ -48,9 +49,22 @@ class AnalysisDAO:
         oid = _to_object_id(document_id)
         if oid is None:
             return None
-        return self.collection.find_one(
-            {"document_id": oid, "version": int(version)}
+        collection, filt = self._location(oid, int(version))
+        return collection.find_one(filt) if filt is not None else None
+
+    def _location(self, oid, version):
+        doc = self._db["documents"].find_one(
+            {"_id": oid}, {"processing": 1, f"processing_results.{version}": 1},
         )
+        if isinstance(doc, dict):
+            processing = doc.get("processing") or {}
+            if processing.get("version") == version:
+                result_id = processing.get("result_id")
+                return self._db[RESULTS_COLLECTION], {"_id": result_id} if result_id else None
+            result_id = (doc.get("processing_results") or {}).get(str(version))
+            if result_id:
+                return self._db[RESULTS_COLLECTION], {"_id": result_id}
+        return self.collection, {"document_id": oid, "version": version}
 
     def find_statuses(self, versions: list[tuple[ObjectId, int]]) -> dict[tuple[str, int], str]:
         if not versions:
@@ -113,10 +127,12 @@ class AnalysisDAO:
         now = datetime.now(timezone.utc)
         cutoff = now - timedelta(seconds=CLAIM_TTL_SECONDS)
         claim_token = str(uuid.uuid4())
-        result = self.collection.update_one(
+        collection, location = self._location(oid, int(version))
+        if location is None:
+            return None
+        result = collection.update_one(
             {
-                "document_id": oid,
-                "version": int(version),
+                **location,
                 "analysis_run_id": run_id,
                 "$or": [
                     {"_suggestion_claimed_run": {"$ne": run_id}},
@@ -147,10 +163,12 @@ class AnalysisDAO:
         oid = _to_object_id(document_id)
         if oid is None:
             return False
-        doc = self.collection.find_one(
+        collection, location = self._location(oid, int(version))
+        if location is None:
+            return False
+        doc = collection.find_one(
             {
-                "document_id": oid,
-                "version": int(version),
+                **location,
                 "analysis_run_id": run_id,
                 "_suggestion_claim_token": token,
             }
@@ -176,15 +194,17 @@ class AnalysisDAO:
         oid = _to_object_id(document_id)
         if oid is None:
             return False
+        collection, location = self._location(oid, int(version))
+        if location is None:
+            return False
         filt: dict[str, Any] = {
-            "document_id": oid,
-            "version": int(version),
+            **location,
             "analysis_run_id": run_id,
             "_suggestion_claimed_run": run_id,
         }
         if claim_token is not None:
             filt["_suggestion_claim_token"] = claim_token
-        result = self.collection.update_one(
+        result = collection.update_one(
             filt,
             {
                 "$unset": {

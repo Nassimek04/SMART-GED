@@ -14,7 +14,7 @@ import logging
 from dataclasses import asdict
 from typing import Annotated, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, status
 
 from app.modules.analysis.exceptions import (
     AnalysisError,
@@ -142,21 +142,23 @@ def run_analysis(
     current_user: User = Depends(
         require_permission("documents:write")
     ),
+    idempotency_key: str | None = Header(default=None, max_length=128),
 ) -> DocumentAnalysisResponse:
     """Lance ou relance l'analyse de la version courante.
 
     - **version** (corps optionnel) : analyse une version précise.
-    - Une analyse unique existe par ``(document_id, version)`` : une
-      relance met à jour l'enregistrement au lieu d'en créer un autre.
-    - ``415`` format non extractible, ``409`` analyse déjà en cours,
-      ``503`` OCR indisponible (aucun texte inventé).
+    - Pour une version gérée par le worker, une relance retourne
+      ``pending``. Un en-tête ``Idempotency-Key`` évite les répétitions.
+    - ``409`` si le traitement est déjà demandé ou a changé.
     """
     service = AnalysisService()
     try:
         version = body.version if body is not None else None
-        return _to_response(
-            service.run_analysis(document_id, current_user, version)
-        )
+        if idempotency_key is not None:
+            return _to_response(service.run_analysis(
+                document_id, current_user, version, idempotency_key=idempotency_key,
+            ))
+        return _to_response(service.run_analysis(document_id, current_user, version))
     except Exception as e:
         raise handle_analysis_error(e) from None
 

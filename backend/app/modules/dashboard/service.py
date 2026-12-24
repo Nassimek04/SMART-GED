@@ -90,7 +90,7 @@ class DashboardService:
         pipeline: list[dict[str, Any]] = [
             {"$match": dict(base)},
             current_file_lookup(),
-            current_analysis_lookup(),
+            *current_analysis_lookup(),
             {
                 "$facet": {
                     "par_statut": [
