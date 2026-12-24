@@ -1,10 +1,21 @@
 /** Panneau de vérification/correction des metadata d'un document (Member 1). */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiClient, ApiError } from '../api/client';
 import { useToast } from './Toast';
 import { MetadataCorrectionForm } from './MetadataCorrectionForm';
 import { Icon } from './Icon';
-import type { Category, GedDocument, VerificationResult } from '../types';
+import type { Category, DocumentAnalysis, GedDocument, VerificationResult } from '../types';
+
+const SOURCE_LABELS: Record<string, string> = {
+  groq: 'IA (Groq)', deterministic: 'Déterministe', agreement: 'Accord IA/déterministe',
+};
+
+function fmtValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'Oui' : 'Non';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
 
 const STATUT_LABELS: Record<string, string> = {
   non_verifie: 'Non vérifié', en_cours: 'En cours', incomplet: 'Incomplet',
@@ -17,26 +28,96 @@ interface Props {
   canWrite: boolean;
   onRefreshed?: () => Promise<void> | void;
   suggestions?: Array<{ field_name: string; value: unknown }>;
+  analysis?: DocumentAnalysis | null;
 }
 
-export function VerificationPanel({ document, category, canWrite, onRefreshed, suggestions }: Props) {
+export function VerificationPanel({ document, category, canWrite, onRefreshed, suggestions, analysis }: Props) {
   const { showToast } = useToast();
   const [verification, setVerification] = useState<VerificationResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [apiErr, setApiErr] = useState<string | null>(null);
+  const [currentAnalysis, setCurrentAnalysis] = useState<DocumentAnalysis | null>(analysis ?? null);
+  const [busyFields, setBusyFields] = useState<Record<string, boolean>>({});
+  const [docRevision, setDocRevision] = useState<number | undefined>(document.metadata_revision);
+  const [baseMetadata, setBaseMetadata] = useState<Record<string, unknown> | null>(null);
+  const preserveFormRef = useRef(false);
 
-  const load = useCallback(async () => {
+  useEffect(() => { if (analysis !== undefined) setCurrentAnalysis(analysis); }, [analysis]);
+  useEffect(() => { setDocRevision(document.metadata_revision); }, [document.id, document.metadata_revision]);
+
+  const load = useCallback(async (preserve = false) => {
     setLoading(true); setApiErr(null);
-    try { setVerification(await apiClient.getVerificationStatus(document.id)); }
+    try {
+      const fresh = await apiClient.getVerificationStatus(document.id);
+      setVerification(fresh);
+      if (!preserve && !preserveFormRef.current) setBaseMetadata(fresh.metadata);
+    }
     catch (err) {
       const m = err instanceof ApiError ? err.message : 'Erreur lors du chargement du statut de vérification';
       setApiErr(m);
     } finally { setLoading(false); }
   }, [document.id]);
 
+  const reloadAnalysis = useCallback(async () => {
+    if (typeof apiClient.getDocumentAnalysis !== 'function') return;
+    try { setCurrentAnalysis(await apiClient.getDocumentAnalysis(document.id)); }
+    catch { setCurrentAnalysis(null); }
+  }, [document.id]);
+
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (analysis === undefined) { void reloadAnalysis(); } }, [analysis, reloadAnalysis]);
+
+  const handleConflict409 = async () => {
+    preserveFormRef.current = true;
+    showToast('warning', 'Conflit de version (409) : analyse actualisée. Vos corrections non enregistrées sont conservées.');
+    try {
+      if (typeof apiClient.getDocument === 'function') {
+        const freshDoc = await apiClient.getDocument(document.id);
+        if (freshDoc) setDocRevision(freshDoc.metadata_revision);
+      }
+    } catch { /* la révision sera resynchronisée par le parent */ }
+    await load(true);
+    await reloadAnalysis();
+    preserveFormRef.current = false;
+  };
+
+  const fieldLabel = (name: string) => category?.champs.find(f => f.nom === name)?.libelle ?? name;
+
+  const handleFieldDecision = async (field: string, action: 'accept' | 'reject') => {
+    if (busyFields[field]) return;
+    setBusyFields(prev => ({ ...prev, [field]: true }));
+    setApiErr(null);
+    try {
+      const expected_run_id = currentAnalysis?.analysis_run_id ?? undefined;
+      if (action === 'accept') {
+        const result = await apiClient.acceptSuggestionField(document.id, field, {
+          expected_run_id,
+          ...(docRevision !== undefined ? { expected_metadata_revision: docRevision } : {}),
+        });
+        setCurrentAnalysis(result.analysis);
+        if (result.document?.metadata_revision !== undefined) setDocRevision(result.document.metadata_revision);
+        showToast('success', `Suggestion acceptée pour « ${fieldLabel(field)} »`);
+        preserveFormRef.current = false;
+        await load(false);
+        await onRefreshed?.();
+      } else {
+        const result = await apiClient.rejectSuggestionField(document.id, field, { expected_run_id });
+        setCurrentAnalysis(result);
+        showToast('success', `Suggestion rejetée pour « ${fieldLabel(field)} »`);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        await handleConflict409();
+      } else {
+        const m = err instanceof ApiError ? err.message : 'Échec de la décision sur la suggestion';
+        setApiErr(m); showToast('error', m);
+      }
+    } finally {
+      setBusyFields(prev => ({ ...prev, [field]: false }));
+    }
+  };
 
   const handleVerify = async () => {
     setVerifying(true); setApiErr(null);
@@ -53,14 +134,26 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
   const handleCorrect = async (values: Record<string, unknown>) => {
     setSaving(true); setApiErr(null);
     try {
+      let revision = docRevision;
       for (const [field_name, value] of Object.entries(values)) {
-        await apiClient.correctDocumentField(document.id, { field_name, value });
+        const payload = revision !== undefined
+          ? { field_name, value, expected_metadata_revision: revision }
+          : { field_name, value };
+        const res = await apiClient.correctDocumentField(document.id, payload);
+        if (res?.metadata_revision !== null && res?.metadata_revision !== undefined) {
+          revision = res.metadata_revision;
+          setDocRevision(res.metadata_revision);
+        }
       }
       const fresh = await apiClient.verifyDocument(document.id);
       setVerification(fresh);
+      setBaseMetadata(fresh.metadata);
       showToast('success', 'Corrections enregistrées');
       await onRefreshed?.();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        await handleConflict409();
+      }
       const m = err instanceof ApiError ? err.message : 'Échec de la correction';
       setApiErr(m); showToast('error', m);
       throw err;
@@ -77,6 +170,16 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
     { title: 'Champs manquants', label: 'Manquant', tone: 'warning', entries: verification.champs_manquants },
     { title: 'Champs invalides', label: 'Invalide', tone: 'inactive', entries: verification.champs_invalides },
   ] : [];
+  const suggestedEntries = currentAnalysis ? Object.entries(currentAnalysis.suggested_metadata ?? {}) : [];
+  const disagreementsByField = new Map<string, Record<string, unknown>>();
+  for (const d of currentAnalysis?.disagreements ?? []) {
+    if (d && typeof d === 'object' && typeof d.field === 'string') disagreementsByField.set(d.field, d);
+  }
+  const providerLabel = !currentAnalysis ? '—'
+    : currentAnalysis.provider === 'groq' ? `Groq${currentAnalysis.model_id ? ` (${currentAnalysis.model_id})` : ''}`
+    : currentAnalysis.provider === 'deterministic' ? 'Analyse déterministe (locale)'
+    : (currentAnalysis.provider ?? '—');
+  const isValidated = document.validation_status === 'validated';
 
   return (
     <section className="verification-panel" aria-label="Vérification des métadonnées">
@@ -122,13 +225,66 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
         </>
       ) : null}
       {apiErr && <div className="form-error" role="alert">{apiErr}</div>}
+      {currentAnalysis && suggestedEntries.length > 0 && (
+        <section className="ai-suggestions" aria-label="Suggestions de l'analyse IA">
+          <h4>Suggestions de l'analyse</h4>
+          <dl className="verification-context">
+            <div><dt>Source</dt><dd>{providerLabel}</dd></div>
+            {!!currentAnalysis.analysis_outcome && <div><dt>Résultat</dt><dd>{currentAnalysis.analysis_outcome}</dd></div>}
+            <div><dt>Catégorie prédite</dt><dd>{currentAnalysis.predicted_category_name ?? '—'}</dd></div>
+          </dl>
+          {!!currentAnalysis.resume && <p className="ai-resume">{currentAnalysis.resume}</p>}
+          {!!currentAnalysis.fallback_reason && (
+            <p className="form-hint" role="status">Mode dégradé : l'analyse IA est indisponible ({currentAnalysis.fallback_reason}) ; suggestions déterministes affichées.</p>
+          )}
+          {isValidated && <p className="form-hint" role="status">Document définitivement validé : les suggestions ne sont plus applicables.</p>}
+          <ul className="ai-suggestion-fields">
+            {suggestedEntries.map(([field, suggestedValue]) => {
+              const evidenceRaw = currentAnalysis.evidence?.[field];
+              const evidenceText = evidenceRaw === null || evidenceRaw === undefined ? null
+                : typeof evidenceRaw === 'object' ? JSON.stringify(evidenceRaw) : String(evidenceRaw);
+              const source = currentAnalysis.suggestion_sources?.[field];
+              const disagreement = disagreementsByField.get(field);
+              const busy = !!busyFields[field];
+              return (
+                <li key={field} className="ai-suggestion-field">
+                  <strong>{labelForField(field)}</strong>
+                  <span> Actuelle : {fmtValue(document.metadata[field])}</span>
+                  <span> Suggérée : {fmtValue(suggestedValue)}</span>
+                  {source && <span className="status-badge neutral">{SOURCE_LABELS[source] ?? source}</span>}
+                  {!!evidenceText && <span className="ai-evidence"> Preuve : {evidenceText}</span>}
+                  {disagreement && (
+                    <span className="form-hint" role="alert">
+                      Désaccord IA/déterministe — revue requise avant décision
+                      {disagreement.groq_value !== undefined ? ` (IA : ${fmtValue(disagreement.groq_value)}` : ''}
+                      {disagreement.deterministic_value !== undefined ? `, déterministe : ${fmtValue(disagreement.deterministic_value)})` : (disagreement.groq_value !== undefined ? ')' : '')}
+                    </span>
+                  )}
+                  {canWrite && !isValidated && (
+                    <span className="ai-suggestion-actions">
+                      <button type="button" className="btn btn-sm btn-primary" disabled={busy}
+                        onClick={() => void handleFieldDecision(field, 'accept')}>
+                        {busy ? '…' : 'Accepter'}
+                      </button>
+                      <button type="button" className="btn btn-sm btn-secondary" disabled={busy}
+                        onClick={() => void handleFieldDecision(field, 'reject')}>
+                        {busy ? '…' : 'Rejeter'}
+                      </button>
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
       <button type="button" className="btn btn-secondary" onClick={handleVerify} disabled={verifying || loading || saving}>
         {verifying ? <span className="spinner-small" aria-hidden="true" /> : <Icon name="verify" />}
         {verifying ? 'Vérification…' : 'Démarrer / relancer la vérification'}
       </button>
       {category && category.champs.length > 0 ? (
         canWrite ? (
-          <MetadataCorrectionForm champs={category.champs} metadata={verification?.metadata ?? document.metadata}
+          <MetadataCorrectionForm champs={category.champs} metadata={baseMetadata ?? verification?.metadata ?? document.metadata}
             disabled={saving || verifying || loading} onSubmit={handleCorrect} suggestions={suggestions} />
         ) : <p>La correction nécessite la permission « documents:write ».</p>
       ) : <p>Aucun champ de catégorie à corriger.</p>}

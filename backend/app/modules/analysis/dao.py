@@ -4,6 +4,7 @@ Mêmes patterns que les autres DAO : PyMongo synchrone, conversion
 ObjectId tolérante, écritures limitées à ``$set``.
 """
 
+import uuid
 from typing import Any, Optional
 
 from bson import ObjectId
@@ -11,6 +12,11 @@ from bson.errors import InvalidId
 from pymongo.database import Database
 
 from app.modules.analysis.model import ANALYSES_COLLECTION
+
+# Une réservation de run plus ancienne que ce délai est considérée
+# abandonnée (process interrompu entre claim et écriture) : un nouveau
+# décideur peut la reprendre atomiquement au lieu de rester bloqué.
+CLAIM_TTL_SECONDS = 120
 
 
 def _to_object_id(value: Any) -> Optional[ObjectId]:
@@ -68,34 +74,73 @@ class AnalysisDAO:
         )
 
     def claim_run(
-        self, document_id: Any, version: int, run_id: str
-    ) -> bool:
+        self, document_id: Any, version: int, run_id: str, actor_id: str = None
+    ) -> Optional[str]:
         """Réserve atomiquement un run d'analyse pour une décision humaine.
 
-        Compare-and-swap sur ``(document_id, version, analysis_run_id)``
-        avec garde ``_suggestion_claimed_run != run_id`` : un seul
-        décideur gagne, un rejeu ou un run supersédé ne matche rien.
+        Compare-and-swap sur ``(document_id, version, analysis_run_id)`` :
+        un seul décideur gagne. Retourne un token de frappe (fencing token)
+        unique pour valider les opérations suivantes ; ``None`` si le claim
+        a échoué (run déjà claimé par un autre acteur ou analysis
+        supersédée).
+
+        Une réservation abandonnée (plus ancienne que ``CLAIM_TTL_SECONDS``,
+        ex. process interrompu après le claim) peut être reprise atomiquement —
+        la reprise ne crée ni écriture ni événement en double côté service.
+        Le token garantit qu'un acteur remplacé ne peut pas écrire après
+        avoir perdu le claim (fencing).
         """
-        from datetime import datetime, timezone
+        from datetime import datetime, timedelta, timezone
 
         oid = _to_object_id(document_id)
         if oid is None:
-            return False
+            return None
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(seconds=CLAIM_TTL_SECONDS)
+        claim_token = str(uuid.uuid4())
         result = self.collection.update_one(
             {
                 "document_id": oid,
                 "version": int(version),
                 "analysis_run_id": run_id,
-                "_suggestion_claimed_run": {"$ne": run_id},
+                "$or": [
+                    {"_suggestion_claimed_run": {"$ne": run_id}},
+                    {"_suggestion_claimed_at": {"$lt": cutoff}},
+                ],
             },
             {
                 "$set": {
                     "_suggestion_claimed_run": run_id,
                     "_suggestion_claimed_at": datetime.now(timezone.utc),
+                    "_suggestion_claim_token": claim_token,
                 }
             },
         )
-        return getattr(result, "matched_count", 1) > 0
+        if getattr(result, "matched_count", 1) > 0:
+            return claim_token
+        return None
+
+    def verify_claim_token(
+        self, document_id: Any, version: int, run_id: str, token: str
+    ) -> bool:
+        """Vérifie que le token de frappe est encore valide pour ce run.
+
+        Appelé juste avant l'écriture pour éliminer la fenêtre de course
+        entre le claim et l'écriture : si un autre acteur a pris le claim
+        (nouveau token), ce acteur est détecté et rejeté.
+        """
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return False
+        doc = self.collection.find_one(
+            {
+                "document_id": oid,
+                "version": int(version),
+                "analysis_run_id": run_id,
+                "_suggestion_claim_token": token,
+            }
+        )
+        return doc is not None
 
     def release_claim(self, document_id: Any, version: int, run_id: str) -> bool:
         """Libère la réservation d'un run (rollback si application échouée).
@@ -118,6 +163,7 @@ class AnalysisDAO:
                 "$unset": {
                     "_suggestion_claimed_run": "",
                     "_suggestion_claimed_at": "",
+                    "_suggestion_claim_token": "",
                 }
             },
         )

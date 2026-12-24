@@ -746,3 +746,110 @@ class TestApplySuggestion:
             )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ---------------------------------------------------------------------------
+# POST /{id}/analysis/fields/{field}/accept|reject (per-field decisions)
+# ---------------------------------------------------------------------------
+
+
+class TestFieldDecisions:
+    def _fake(self, **doc_overrides):
+        return FakeDB(
+            doc=make_mongo_document(
+                metadata={
+                    "fournisseur": "Manuel",
+                    "date_facture": "2024-03-15",
+                    "montant_total": 12500,
+                },
+                category_id=str(FACTURE_ROW["_id"]),
+                **doc_overrides,
+            ),
+            analysis=make_mongo_analysis(
+                suggested_metadata={
+                    "numero_facture": "FAC-2024-007",
+                    "montant_total": 9999,
+                },
+                analysis_run_id="run-field-1",
+            ),
+        )
+
+    def test_accept_field_writes_only_that_field(self):
+        override_user(make_ged_user())
+        fake_db = self._fake()
+        p1, p2 = use_fake_db(fake_db)
+
+        with p1, p2:
+            response = client.post(
+                f"/api/v1/documents/{VALID_ID}/analysis/fields/numero_facture/accept",
+                json={
+                    "expected_run_id": "run-field-1",
+                    "expected_metadata_revision": 0,
+                },
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert fake_db.doc_writes, "expected a conditional metadata write"
+        written = fake_db.doc_writes[-1][1]["$set"]["metadata"]
+        assert written["numero_facture"] == "FAC-2024-007"
+        assert written["fournisseur"] == "Manuel"
+        # Suggested montant (9999) must NOT overwrite the manual value:
+        # accepting one field never touches the others.
+        assert written["montant_total"] == 12500
+
+    def test_reject_field_writes_no_metadata(self):
+        override_user(make_ged_user())
+        fake_db = self._fake()
+        p1, p2 = use_fake_db(fake_db)
+
+        with p1, p2:
+            response = client.post(
+                f"/api/v1/documents/{VALID_ID}/analysis/fields/numero_facture/reject",
+                json={"expected_run_id": "run-field-1", "reason": "inutile"},
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.text
+        assert fake_db.doc_writes == []
+
+    def test_accept_field_missing_permission_returns_403(self):
+        override_user(make_ged_user())
+        fake_db = self._fake()
+        p1, p2 = use_fake_db(fake_db)
+
+        with patch(
+            "app.modules.permissions.dependencies.has_permission",
+            return_value=False,
+        ), p1, p2:
+            response = client.post(
+                f"/api/v1/documents/{VALID_ID}/analysis/fields/numero_facture/accept",
+                json={},
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert "documents:write" in response.json()["detail"]
+
+    def test_reject_field_unauthenticated_returns_401(self):
+        fake_db = self._fake()
+        p1, p2 = use_fake_db(fake_db)
+
+        with p1, p2:
+            response = client.post(
+                f"/api/v1/documents/{VALID_ID}/analysis/fields/numero_facture/reject",
+                json={},
+            )
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_accept_field_on_validated_document_returns_409(self):
+        override_user(make_ged_user())
+        fake_db = self._fake(validation_status="validated")
+        p1, p2 = use_fake_db(fake_db)
+
+        with p1, p2:
+            response = client.post(
+                f"/api/v1/documents/{VALID_ID}/analysis/fields/numero_facture/accept",
+                json={"expected_run_id": "run-field-1"},
+            )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert fake_db.doc_writes == []

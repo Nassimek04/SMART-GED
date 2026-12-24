@@ -227,6 +227,26 @@ class HistoryDAO:
     def delete_pending(self, event_id: str) -> None:
         self.pending_collection.delete_one({"event_id": event_id})
 
+    def find_rejected_fields(self, document_id: Any) -> set[str]:
+        """Retourne l'ensemble des champs rejetés par l'utilisateur pour ce document.
+
+        Un champ est considéré rejeté s'il a un événement ``suggestion_rejected``
+        avec ``extras.field`` correspondant pour le même run d'analyse actif.
+        Ces champs ne doivent pas être ré-appliqués par ``apply_suggestion``.
+        """
+        from bson.errors import InvalidId
+
+        oid = _to_object_id(document_id) if document_id is not None else None
+        if oid is None:
+            return set()
+        query = {
+            "document_id": oid,
+            "action": "suggestion_rejected",
+            "extras.field": {"$exists": True},
+        }
+        events = self.collection.find(query, {"extras.field": 1, "_id": 0})
+        return {str(e.get("extras", {}).get("field")) for e in events if e.get("extras", {}).get("field")}
+
 
 class HistoryService:
     """Enregistrement centralisé, idempotent et récupérable."""

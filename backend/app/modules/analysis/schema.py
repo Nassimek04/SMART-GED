@@ -114,6 +114,26 @@ class RejectSuggestionRequest(BaseModel):
     reason: Optional[str] = Field(default=None, max_length=500)
 
 
+class FieldDecisionRequest(BaseModel):
+    """Décision humaine sur UN champ suggéré (acceptation ou rejet).
+
+    ``expected_run_id`` : 409 si l'analyse a été relancée.
+    ``expected_metadata_revision`` : 409 si les métadonnées ont changé
+    depuis le chargement (CAS anti lost-update vs corrections manuelles).
+    """
+
+    expected_run_id: Optional[str] = Field(
+        default=None,
+        description="Run d'analyse attendu ; 409 si la suggestion est périmée",
+    )
+    expected_metadata_revision: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Révision metadata attendue ; 409 si elle a changé",
+    )
+    reason: Optional[str] = Field(default=None, max_length=500)
+
+
 class ApplySuggestionResponse(BaseModel):
     """Document mis à jour + analyse utilisée."""
 

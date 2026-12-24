@@ -152,6 +152,9 @@ class Document:
     updated_by: Optional[str] = None
     deleted_at: Optional[datetime] = None
     deleted_by: Optional[str] = None
+    # Révision optimiste des metadata (CAS anti lost-update) ; les
+    # documents antérieurs sans champ valent 0.
+    metadata_revision: int = 0
 
     @classmethod
     def from_mongo(cls, doc: Optional[dict[str, Any]]) -> Optional["Document"]:
@@ -178,6 +181,7 @@ class Document:
             updated_by=doc.get("updated_by"),
             deleted_at=doc.get("deleted_at"),
             deleted_by=doc.get("deleted_by"),
+            metadata_revision=int(doc.get("metadata_revision") or 0),
         )
 
 

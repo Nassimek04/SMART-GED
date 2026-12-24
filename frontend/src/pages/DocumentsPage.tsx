@@ -1597,7 +1597,8 @@ export function DocumentsPage() {
               </section>
 
               <VerificationPanel
-                key={`${detail.doc.id}-${JSON.stringify(detail.doc.metadata)}-${detail.doc.statut_verification ?? ''}`}
+                key={detail.doc.id}
+                analysis={analysis ?? undefined}
                 document={detail.doc}
                 category={detail.doc.category_id ? selectedCategory(detail.doc.category_id) ?? null : null}
                 canWrite={canWrite}

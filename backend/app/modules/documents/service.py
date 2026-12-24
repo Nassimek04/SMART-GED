@@ -374,6 +374,7 @@ class DocumentService:
             updated_by=document.updated_by,
             deleted_at=document.deleted_at,
             deleted_by=document.deleted_by,
+            metadata_revision=document.metadata_revision,
             current_file=self._version_response(current),
         )
 
@@ -977,6 +978,18 @@ class DocumentService:
         if updated_by is not None:
             fields["updated_by"] = updated_by
 
+        # Anti-lost-update et validated guard : CAS révision + blocage document validé.
+        from app.modules.documents.dao import _revision_filter
+
+        current_revision = int(doc.get("metadata_revision") or 0)
+        is_metadata_change = "metadata" in fields or "category_id" in fields or any(k in fields for k in ("titre", "description"))
+        if is_metadata_change:
+            if (doc.get("validation_status") or "pending") == "validated":
+                raise DocumentValidationConflictError(
+                    "Document définitivement validé : modification des métadonnées impossible."
+                )
+            fields["metadata_revision"] = current_revision + 1
+
         # Traçabilité : diff par champ (aucun événement si rien ne change).
         changes: dict[str, Any] = {}
         old_metadata = dict(doc.get("metadata") or {})
@@ -1013,7 +1026,8 @@ class DocumentService:
                 changes=changes,
                 provider="manual",
             )
-            updated = self._write_atomic(doc, fields, event)
+            extra_filter = _revision_filter(current_revision) if is_metadata_change else None
+            updated = self._write_atomic(doc, fields, event, extra_filter=extra_filter)
         else:
             updated = self.document_dao.update(document_id, fields)
         if not updated:
@@ -1399,9 +1413,19 @@ class DocumentService:
         doc = self._load_for_verification(document_id, viewer_id, is_admin)
         return self._verification_result(doc, self._analyse_metadata(doc))
 
-    def corriger_champ_obligatoire(self, document_id, field_name, value, corrected_by, viewer_id=None, is_admin=False) -> CorrectionResponse:
-        """Corrige un champ ; valide AVANT toute écriture (aucune modif si invalide)."""
+    def corriger_champ_obligatoire(self, document_id, field_name, value, corrected_by, viewer_id=None, is_admin=False, expected_metadata_revision=None) -> CorrectionResponse:
+        """Corrige un champ ; valide AVANT toute écriture (aucune modif si invalide).
+
+        ``expected_metadata_revision`` (optionnel) active le CAS
+        optimiste : si les metadata ont changé depuis la lecture du
+        client, refus 409 sans écriture (anti lost-update). La
+        révision est toujours incrémentée lors d'un changement réel.
+        """
         doc = self._load_for_verification(document_id, viewer_id or corrected_by, is_admin)
+        if (doc.get("validation_status") or VALIDATION_PENDING) == VALIDATION_VALIDATED:
+            raise DocumentValidationConflictError(
+                "Document définitivement validé : correction impossible."
+            )
         if value is None:
             raise DocumentFieldInvalidError("La valeur ne peut pas être null.")
         category_id = doc.get("category_id")
@@ -1422,7 +1446,8 @@ class DocumentService:
             return CorrectionResponse(success=True, changed=False, document_id=str(doc["_id"]), field=field_name,
                 value=validated, previous_value=old_value, message="Aucun changement.",
                 statut_verification=doc.get("statut_verification") or STATUT_NON_VERIFI,
-                verification=self._verification_result(doc, self._analyse_metadata(doc)))
+                verification=self._verification_result(doc, self._analyse_metadata(doc)),
+                metadata_revision=int(doc.get("metadata_revision") or 0))
         metadata[field_name] = validated
         # Décision humaine vs suggestion : si l'analyse courante avait
         # suggéré une autre valeur pour ce champ, la correction est
@@ -1463,14 +1488,32 @@ class DocumentService:
             human_decision=human_decision,
             suggestion_id=suggestion_id,
         )
-        updated = self._write_atomic(doc, {
+        current_revision = int(doc.get("metadata_revision") or 0)
+        write_fields = {
             "metadata": metadata, "statut_verification": STATUT_NON_VERIFI,
-            "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc)}, event)
+            "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc),
+            "metadata_revision": current_revision + 1}
+        extra_filter = None
+        if expected_metadata_revision is not None:
+            from app.modules.documents.dao import _revision_filter
+
+            extra_filter = _revision_filter(int(expected_metadata_revision))
+        try:
+            updated = self._write_atomic(doc, write_fields, event, extra_filter=extra_filter)
+        except HistoryWriteError:
+            if expected_metadata_revision is not None:
+                fresh = self.document_dao.find_by_id(str(doc["_id"]))
+                if fresh is not None and int(fresh.get("metadata_revision") or 0) != int(expected_metadata_revision):
+                    raise DocumentValidationConflictError(
+                        "Métadonnées modifiées entre-temps : rechargez le document."
+                    )
+            raise
         updated = updated or {**doc, "metadata": metadata}
         return CorrectionResponse(success=True, changed=True, document_id=str(doc["_id"]), field=field_name,
             value=validated, previous_value=old_value, message=f"Champ '{field.libelle}' corrigé avec succès.",
             statut_verification=STATUT_NON_VERIFI,
-            verification=self._verification_result(updated, self._analyse_metadata(updated)))
+            verification=self._verification_result(updated, self._analyse_metadata(updated)),
+            metadata_revision=int(updated.get("metadata_revision") or current_revision + 1))
 
     # -- Suppression logique -------------------------------------------------
 
