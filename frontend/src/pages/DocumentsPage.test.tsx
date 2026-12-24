@@ -764,10 +764,10 @@ describe('DocumentsPage', () => {
       expect(within(dialog).getByText('Résumé')).toBeInTheDocument();
     });
     expect(
-      within(dialog).getByText(
+      within(dialog).getAllByText(
         'Facture N° FAC-2024-007 du 15/03/2024. Montant total TTC : 12 500,00 MAD.'
-      )
-    ).toBeInTheDocument();
+      ).length
+    ).toBeGreaterThanOrEqual(1);
     expect(within(dialog).getByText('facture')).toBeInTheDocument();
     expect(within(dialog).getByText('Entités détectées')).toBeInTheDocument();
     expect(within(dialog).getByText('2024-03-15')).toBeInTheDocument();

@@ -3,10 +3,15 @@ import userEvent from '@testing-library/user-event';
 import { VerificationPanel } from './VerificationPanel';
 import { ToastProvider } from './Toast';
 import { apiClient } from '../api/client';
-import type { Category, GedDocument, VerificationResult } from '../types';
+import type { Category, DocumentAnalysis, GedDocument, VerificationResult } from '../types';
 
 vi.mock('../api/client', () => ({
-  apiClient: { getVerificationStatus: vi.fn(), verifyDocument: vi.fn(), correctDocumentField: vi.fn() },
+  apiClient: {
+    getVerificationStatus: vi.fn(), verifyDocument: vi.fn(), correctDocumentField: vi.fn(),
+    getDocumentAnalysis: vi.fn(), getDocument: vi.fn(),
+    acceptSuggestionField: vi.fn(), rejectSuggestionField: vi.fn(),
+    rejectDocumentAnalysisSuggestion: vi.fn(),
+  },
   ApiError: class extends Error { constructor(public status: number, public message: string) { super(message); this.name = 'ApiError'; } },
 }));
 
@@ -145,5 +150,135 @@ describe('VerificationPanel', () => {
     vi.mocked(apiClient.getVerificationStatus).mockRejectedValue(new Error('boom'));
     renderPanel();
     expect(await screen.findByText(/boom|Erreur lors du chargement/)).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// AI suggestions section (provider/model, evidence, provenance, per-field decisions)
+// ---------------------------------------------------------------------------
+
+const baseAnalysis = (over: Partial<DocumentAnalysis> = {}): DocumentAnalysis => ({
+  document_id: 'doc-1', version: 1, statut: 'completed', provider: 'groq',
+  model_id: 'openai/gpt-oss-20b', analysis_outcome: 'completed', fallback_reason: null,
+  duration_seconds: 1.2, prompt_tokens: 100, completion_tokens: 50, total_tokens: 150,
+  predicted_category_id: 'cat-1', predicted_category_name: 'Facture',
+  classification_confidence: 0.9, classification_candidates: [],
+  resume: 'Facture fournisseur Atlas.', mots_cles: [], entites: [],
+  suggested_metadata: { numero: 'F-100', montant: 42 },
+  evidence: { numero: 'Facture N° F-100 du 01/01/2024' },
+  suggestion_sources: { numero: 'groq', montant: 'agreement' },
+  disagreements: [{ field: 'montant', groq_value: 42, deterministic_value: 43 }],
+  analysis_run_id: 'run-1', error_message: null, error_code: null,
+  texte_extrait_length: 100, texte_tronque: false, ocr_used: false, ocr_language: null,
+  extraction_method: 'native_text', langue_detectee: 'fr',
+  date_creation: '2024-01-01T00:00:00Z', date_modification: '2024-01-01T00:00:00Z',
+  ...over,
+} as unknown as DocumentAnalysis);
+
+function renderPanelWithAnalysis(
+  document: GedDocument,
+  analysis: DocumentAnalysis,
+  canWrite = true,
+) {
+  return render(
+    <ToastProvider>
+      <VerificationPanel document={document} category={category} canWrite={canWrite} analysis={analysis} />
+    </ToastProvider>,
+  );
+}
+
+describe('VerificationPanel AI suggestions', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('renders provider/model, resume, evidence (plain text), source badge and disagreement', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    renderPanelWithAnalysis(doc, baseAnalysis());
+    expect(await screen.findByText(/Groq \(openai\/gpt-oss-20b\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Facture fournisseur Atlas/)).toBeInTheDocument();
+    expect(screen.getByText(/Facture N° F-100 du 01\/01\/2024/)).toBeInTheDocument();
+    expect(screen.getByText('IA (Groq)')).toBeInTheDocument();
+    expect(screen.getByText(/Désaccord IA\/déterministe/)).toBeInTheDocument();
+    expect(screen.getByText(/Suggérée : F-100/)).toBeInTheDocument();
+  });
+
+  it('shows deterministic fallback hint when fallback_reason is present', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    renderPanelWithAnalysis(doc, baseAnalysis({
+      provider: 'deterministic', model_id: null, fallback_reason: 'rate_limited',
+      suggestion_sources: { numero: 'deterministic', montant: 'deterministic' },
+    }));
+    expect(await screen.findByText(/Mode dégradé/)).toBeInTheDocument();
+    expect(screen.getByText(/rate_limited/)).toBeInTheDocument();
+    expect(screen.getByText('Analyse déterministe (locale)')).toBeInTheDocument();
+  });
+
+  it('accept sends expected_run_id and expected_metadata_revision', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    const analysis = baseAnalysis();
+    vi.mocked(apiClient.acceptSuggestionField).mockResolvedValue({
+      document: { ...doc, metadata_revision: 4 }, analysis,
+    } as never);
+    const docV3 = { ...doc, metadata_revision: 3 } as unknown as GedDocument;
+    renderPanelWithAnalysis(docV3, analysis);
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByText('Accepter'))[0]);
+    await waitFor(() => expect(apiClient.acceptSuggestionField).toHaveBeenCalledWith(
+      'doc-1', 'numero', { expected_run_id: 'run-1', expected_metadata_revision: 3 },
+    ));
+  });
+
+  it('reject calls field-reject endpoint and writes no metadata', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    const analysis = baseAnalysis();
+    vi.mocked(apiClient.rejectSuggestionField).mockResolvedValue(analysis);
+    renderPanelWithAnalysis(doc, analysis);
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByText('Rejeter'))[0]);
+    await waitFor(() => expect(apiClient.rejectSuggestionField).toHaveBeenCalledWith(
+      'doc-1', 'numero', { expected_run_id: 'run-1' },
+    ));
+    expect(apiClient.correctDocumentField).not.toHaveBeenCalled();
+  });
+
+  it('409 on accept refreshes and preserves unsaved correction input', async () => {
+    const { ApiError } = await import('../api/client');
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    const analysis = baseAnalysis();
+    vi.mocked(apiClient.acceptSuggestionField).mockRejectedValue(new ApiError(409, 'Conflit'));
+    vi.mocked(apiClient.getDocument).mockResolvedValue({ ...doc, metadata_revision: 9 } as never);
+    vi.mocked(apiClient.getDocumentAnalysis).mockResolvedValue(analysis);
+    const user = userEvent.setup();
+    renderPanelWithAnalysis({ ...doc, metadata_revision: 3 } as unknown as GedDocument, analysis);
+    const numeroInput = await screen.findByLabelText(/Numéro/);
+    await user.type(numeroInput, 'BROUILLON');
+    await user.click((await screen.findAllByText('Accepter'))[0]);
+    expect(await screen.findByText(/Conflit de version \(409\)/)).toBeInTheDocument();
+    await waitFor(() => expect((screen.getByLabelText(/Numéro/) as HTMLInputElement).value).toBe('BROUILLON'));
+  });
+
+  it('successful accept preserves unsaved correction input in another field', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    const analysis = baseAnalysis();
+    vi.mocked(apiClient.acceptSuggestionField).mockResolvedValue({
+      document: { ...doc, metadata_revision: 4 }, analysis,
+    } as never);
+    const user = userEvent.setup();
+    renderPanelWithAnalysis(doc, analysis);
+    const montantInput = await screen.findByLabelText(/Montant/) as HTMLInputElement;
+    await user.clear(montantInput);
+    await user.type(montantInput, '1300');
+    expect(montantInput.value).toBe('1300');
+    await user.click((await screen.findAllByText('Accepter'))[0]);
+    await waitFor(() => expect(apiClient.acceptSuggestionField).toHaveBeenCalled());
+    await waitFor(() => expect((screen.getByLabelText(/Montant/) as HTMLInputElement).value).toBe('1300'));
+  });
+
+  it('definitively validated document shows no accept/reject buttons', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    const validatedDoc = { ...doc, validation_status: 'validated' } as unknown as GedDocument;
+    renderPanelWithAnalysis(validatedDoc, baseAnalysis());
+    expect(await screen.findByText(/définitivement validé/)).toBeInTheDocument();
+    expect(screen.queryByText('Accepter')).not.toBeInTheDocument();
+    expect(screen.queryByText('Rejeter')).not.toBeInTheDocument();
   });
 });

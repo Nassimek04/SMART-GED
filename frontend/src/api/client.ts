@@ -32,6 +32,8 @@ import type {
   DocumentAnalysis,
   ApplySuggestionRequest,
   ApplySuggestionResponse,
+  FieldDecisionRequest,
+  RejectSuggestionRequest,
 } from '../types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
@@ -503,6 +505,41 @@ class ApiClient {
         method: 'POST',
         body: JSON.stringify(options),
       }
+    );
+  }
+
+  /** Rejette explicitement la suggestion d'analyse courante (aucune écriture document). */
+  async rejectDocumentAnalysisSuggestion(
+    documentId: string,
+    options: RejectSuggestionRequest = {}
+  ): Promise<DocumentAnalysis> {
+    return this.request<DocumentAnalysis>(
+      `/documents/${documentId}/analysis/reject-suggestion`,
+      { method: 'POST', body: JSON.stringify(options) }
+    );
+  }
+
+  /** Accepte un seul champ suggéré (CAS run + révision métadonnées côté backend). */
+  async acceptSuggestionField(
+    documentId: string,
+    field: string,
+    options: FieldDecisionRequest = {}
+  ): Promise<ApplySuggestionResponse> {
+    return this.request<ApplySuggestionResponse>(
+      `/documents/${documentId}/analysis/fields/${encodeURIComponent(field)}/accept`,
+      { method: 'POST', body: JSON.stringify(options) }
+    );
+  }
+
+  /** Rejette un seul champ suggéré (aucune écriture document). */
+  async rejectSuggestionField(
+    documentId: string,
+    field: string,
+    options: FieldDecisionRequest = {}
+  ): Promise<DocumentAnalysis> {
+    return this.request<DocumentAnalysis>(
+      `/documents/${documentId}/analysis/fields/${encodeURIComponent(field)}/reject`,
+      { method: 'POST', body: JSON.stringify(options) }
     );
   }
 }

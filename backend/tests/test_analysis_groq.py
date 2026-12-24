@@ -15,7 +15,10 @@ from pydantic import SecretStr
 from pymongo.database import Database
 
 from app.core.ai_config import GroqSettings, get_groq_settings
-from app.modules.analysis.exceptions import AnalysisStaleSuggestionError
+from app.modules.analysis.exceptions import (
+    AnalysisNoSuggestionError,
+    AnalysisStaleSuggestionError,
+)
 from app.modules.analysis.llm import (
     REASON_RATE_LIMITED,
     GroqAnalysisError,
@@ -23,11 +26,15 @@ from app.modules.analysis.llm import (
 )
 from app.modules.analysis.schema import (
     ApplySuggestionRequest,
+    FieldDecisionRequest,
     RejectSuggestionRequest,
 )
 from app.modules.analysis.service import AnalysisService
 from app.modules.categories.model import Category, CategoryField
-from app.modules.documents.exceptions import DocumentNotFoundError
+from app.modules.documents.exceptions import (
+    DocumentNotFoundError,
+    DocumentValidationConflictError,
+)
 from app.modules.documents.history import HistoryService
 from app.modules.documents.service import DocumentService
 from app.modules.users.model import GedUser
@@ -163,7 +170,7 @@ class TestGroqConfig:
         assert s.fallback_reason_when_disabled == "disabled"
 
     def test_missing_key_reason(self):
-        s = GroqSettings(GROQ_ENABLED=True)
+        s = GroqSettings(GROQ_ENABLED=True, GROQ_API_KEY=None, NLP_PROVIDER="groq")
         assert s.is_enabled is False
         assert s.fallback_reason_when_disabled == "missing_key"
 
@@ -728,12 +735,23 @@ class TestAtomicStaleClaim:
         db = MagicMock()
         db.__getitem__.return_value = coll
         dao = AnalysisDAO(db)
-        assert dao.claim_run(VALID_ID, 1, "run-1") is True
+        token = dao.claim_run(VALID_ID, 1, "run-1")
+        assert token is not None  # Token (string) returned on success
+        assert isinstance(token, str)
         filt = coll.update_one.call_args.args[0]
         assert filt["analysis_run_id"] == "run-1"
-        assert filt["_suggestion_claimed_run"] == {"$ne": "run-1"}
+        # Reprise atomique d'une réservation abandonnée (TTL) incluse.
+        or_conds = filt["$or"]
+        assert {"_suggestion_claimed_run": {"$ne": "run-1"}} in or_conds
+        ttl_cond = next(
+            c for c in or_conds if "_suggestion_claimed_at" in c
+        )
+        assert "$lt" in ttl_cond["_suggestion_claimed_at"]
+        # Vérifier que le token est persisté dans le document
+        set_fields = coll.update_one.call_args.args[1]
+        assert "_suggestion_claim_token" in set_fields["$set"]
         coll.update_one.return_value = SimpleNamespace(matched_count=0)
-        assert dao.claim_run(VALID_ID, 1, "run-1") is False
+        assert dao.claim_run(VALID_ID, 1, "run-1") is None  # None on failure
 
     def test_update_if_run_cas_semantics(self):
         from app.modules.documents.dao import DocumentDAO
@@ -824,11 +842,12 @@ class TestMongoAtomicClaim:
         from app.modules.analysis.dao import AnalysisDAO
 
         dao = AnalysisDAO(self.db)
-        assert dao.claim_run(VALID_ID, 1, "run-current") is True
+        token1 = dao.claim_run(VALID_ID, 1, "run-current")
+        assert token1 is not None  # Token returned on success
         # Rejeu/concurrent : même run déjà réservé → refusé.
-        assert dao.claim_run(VALID_ID, 1, "run-current") is False
+        assert dao.claim_run(VALID_ID, 1, "run-current") is None
         # Run supersédé → refusé.
-        assert dao.claim_run(VALID_ID, 1, "ancien-run") is False
+        assert dao.claim_run(VALID_ID, 1, "ancien-run") is None
 
     def test_release_claim_clears_reservation(self):
         from app.modules.analysis.dao import AnalysisDAO
@@ -840,10 +859,311 @@ class TestMongoAtomicClaim:
             "document_id": ObjectId(VALID_ID), "version": 2,
             "analysis_run_id": "run-1",
         })
-        assert dao.claim_run(VALID_ID, 2, "run-1") is True
+        token1 = dao.claim_run(VALID_ID, 2, "run-1")
+        assert token1 is not None
         # Release nettoie le drapeau
         assert dao.release_claim(VALID_ID, 2, "run-1") is True
         # Nouveau claim possible après release
-        assert dao.claim_run(VALID_ID, 2, "run-1") is True
+        token2 = dao.claim_run(VALID_ID, 2, "run-1")
+        assert token2 is not None
+        assert token1 != token2  # Nouveau token généré
         # Release sur run inexistant → False
         assert dao.release_claim(VALID_ID, 2, "run-2") is False
+
+    def test_expired_holder_cannot_release_newer_claim(self):
+        from datetime import timedelta
+
+        from app.modules.analysis.dao import AnalysisDAO
+
+        dao = AnalysisDAO(self.db)
+        self.db["document_analyses"].insert_one({
+            "document_id": ObjectId(VALID_ID), "version": 3,
+            "analysis_run_id": "run-fence",
+        })
+        token1 = dao.claim_run(VALID_ID, 3, "run-fence")
+        assert token1 is not None
+        stale_at = datetime.now(timezone.utc) - timedelta(seconds=300)
+        self.db["document_analyses"].update_one(
+            {"document_id": ObjectId(VALID_ID), "version": 3},
+            {"$set": {"_suggestion_claimed_at": stale_at}},
+        )
+        token2 = dao.claim_run(VALID_ID, 3, "run-fence")
+        assert token2 is not None and token2 != token1
+        # L'ancien détenteur ne peut ni vérifier ni libérer le nouveau claim.
+        assert dao.verify_claim_token(VALID_ID, 3, "run-fence", token1) is False
+        assert dao.release_claim(
+            VALID_ID, 3, "run-fence", claim_token=token1
+        ) is False
+        assert dao.verify_claim_token(VALID_ID, 3, "run-fence", token2) is True
+        # Le détenteur actuel libère normalement.
+        assert dao.release_claim(
+            VALID_ID, 3, "run-fence", claim_token=token2
+        ) is True
+
+
+# ---------------------------------------------------------------------------
+# Décisions par champ (sprint frontend IA) : CAS révision, garde
+# « définitivement validé », rejet sans écriture, ownership.
+# ---------------------------------------------------------------------------
+
+
+def _run_deterministic(env, **doc_overrides):
+    seed_doc(env, **doc_overrides)
+    seed_version(env)
+    seed_categories(env)
+    simulate_analysis_store(env)
+    service = AnalysisService()
+    with patch(
+        "app.modules.analysis.service.get_groq_settings",
+        return_value=GroqSettings(),
+    ):
+        analysis = service.run_analysis(VALID_ID, make_ged())
+    return service, analysis
+
+
+def _history_docs(env):
+    return [c.args[0] for c in env.store[
+        "document_history_events"].insert_one.call_args_list]
+
+
+class TestPerFieldDecisions:
+    def test_accept_field_writes_only_that_field_and_traces(self, env):
+        service, analysis = _run_deterministic(
+            env, metadata={"fournisseur": "Saisi manuel"}
+        )
+        assert "numero_facture" in analysis.suggested_metadata
+        env.docs.update_one.reset_mock()
+        _resp, returned = service.apply_suggestion_field(
+            VALID_ID, make_ged(), "numero_facture",
+            FieldDecisionRequest(
+                expected_run_id=analysis.analysis_run_id,
+                expected_metadata_revision=0,
+            ),
+        )
+        assert returned.analysis_run_id == analysis.analysis_run_id
+        meta_writes = [
+            c.args[1]["$set"]["metadata"]
+            for c in env.docs.update_one.call_args_list
+            if "$set" in c.args[1] and "metadata" in c.args[1]["$set"]
+        ]
+        assert meta_writes, "une écriture metadata conditionnée a eu lieu"
+        written = meta_writes[-1]
+        assert written["numero_facture"] == (
+            analysis.suggested_metadata["numero_facture"]
+        )
+        # Aucune autre suggestion imposée, correction manuelle préservée.
+        assert written["fournisseur"] == "Saisi manuel"
+        applied = [d for d in _history_docs(env)
+                   if d["action"] == "suggestion_applied"]
+        assert len(applied) == 1
+        expected_sid = HistoryService(env.db).deterministic_id(
+            "suggestion-field", VALID_ID, 1, analysis.analysis_run_id,
+            "numero_facture",
+        )
+        assert applied[-1]["suggestion_id"] == expected_sid
+        assert applied[-1]["human_decision"] == "accepted"
+        assert applied[-1]["changes"]["numero_facture"]["new"] == (
+            analysis.suggested_metadata["numero_facture"]
+        )
+
+    def test_accept_field_stale_revision_conflict_no_event(self, env):
+        service, analysis = _run_deterministic(env)
+        env.docs.update_one.return_value = SimpleNamespace(
+            matched_count=0, modified_count=0
+        )
+        with pytest.raises(AnalysisStaleSuggestionError):
+            service.apply_suggestion_field(
+                VALID_ID, make_ged(), "numero_facture",
+                FieldDecisionRequest(expected_metadata_revision=99),
+            )
+        applied = [d for d in _history_docs(env)
+                   if d["action"] == "suggestion_applied"]
+        assert applied == []
+
+    def test_reject_field_writes_no_metadata_and_traces(self, env):
+        service, analysis = _run_deterministic(
+            env, metadata={"fournisseur": "Saisi manuel"}
+        )
+        env.docs.update_one.reset_mock()
+        service.reject_suggestion_field(
+            VALID_ID, make_ged(), "numero_facture",
+            FieldDecisionRequest(
+                expected_run_id=analysis.analysis_run_id,
+                reason="valeur douteuse",
+            ),
+        )
+        meta_writes = [
+            c for c in env.docs.update_one.call_args_list
+            if "$set" in c.args[1] and "metadata" in c.args[1]["$set"]
+        ]
+        assert meta_writes == []
+        rejected = [d for d in _history_docs(env)
+                    if d["action"] == "suggestion_rejected"]
+        assert len(rejected) == 1
+        assert rejected[-1]["human_decision"] == "rejected"
+        assert rejected[-1]["extras"]["field"] == "numero_facture"
+        assert rejected[-1]["extras"]["reason"] == "valeur douteuse"
+
+    def test_validated_document_blocks_accept_and_whole_apply(self, env):
+        service, analysis = _run_deterministic(
+            env, validation_status="validated"
+        )
+        with pytest.raises(DocumentValidationConflictError):
+            service.apply_suggestion_field(
+                VALID_ID, make_ged(), "numero_facture",
+                FieldDecisionRequest(),
+            )
+        with pytest.raises(DocumentValidationConflictError):
+            service.apply_suggestion(
+                VALID_ID, make_ged(), ApplySuggestionRequest()
+            )
+
+    def test_unknown_field_returns_no_suggestion(self, env):
+        service, _analysis = _run_deterministic(env)
+        with pytest.raises(AnalysisNoSuggestionError):
+            service.apply_suggestion_field(
+                VALID_ID, make_ged(), "champ_inconnu",
+                FieldDecisionRequest(),
+            )
+
+    def test_cross_user_field_decision_is_not_found(self, env):
+        service, _analysis = _run_deterministic(env)
+        with pytest.raises(DocumentNotFoundError):
+            service.apply_suggestion_field(
+                VALID_ID, make_ged("ged-999"), "numero_facture",
+                FieldDecisionRequest(),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Mongo réel : CAS de révision metadata + reprise de claim abandonné
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(
+    not _MONGO_URL, reason="SMARTGED_HISTORY_MONGO_URL non défini"
+)
+class TestMongoRevisionAndClaimTTL:
+    @pytest.fixture(autouse=True)
+    def _db(self):
+        from pymongo import MongoClient
+
+        from app.core.database import _ensure_indexes
+
+        self.client = MongoClient(_MONGO_URL, serverSelectionTimeoutMS=3000)
+        self.db = self.client["smartged_trace_test"]
+        assert "test" in self.db.name
+        try:
+            self.db.command("ping")
+        except Exception:
+            pytest.skip("Mongo de test injoignable")
+        _ensure_indexes(self.db)
+        self.db["documents"].insert_one({
+            "_id": ObjectId(VALID_ID), "owner_id": "ged-001",
+            "metadata": {"fournisseur": "Manuel"},
+            "metadata_revision": 3, "validation_status": "pending",
+            "last_analysis_run_id": "run-x", "current_version": 1,
+        })
+        self.db["document_analyses"].insert_one({
+            "document_id": ObjectId(VALID_ID), "version": 1,
+            "analysis_run_id": "run-x",
+        })
+        yield
+        self.client.drop_database(self.db.name)
+        self.client.close()
+
+    def test_revision_cas_second_writer_loses(self):
+        from app.modules.documents.dao import DocumentDAO
+
+        dao = DocumentDAO(self.db)
+        updated = dao.update_metadata_if_current(
+            VALID_ID, {"fournisseur": "Manuel", "numero_facture": "F-1"},
+            run_id="run-x", expected_revision=3,
+        )
+        assert updated is not None
+        assert updated["metadata_revision"] == 4
+        # Même révision attendue : conflit, rien n'est écrit.
+        assert dao.update_metadata_if_current(
+            VALID_ID, {"numero_facture": "F-2"},
+            run_id="run-x", expected_revision=3,
+        ) is None
+        stored = self.db["documents"].find_one({"_id": ObjectId(VALID_ID)})
+        assert stored["metadata"]["numero_facture"] == "F-1"
+        assert stored["metadata_revision"] == 4
+
+    def test_validated_document_rejects_conditional_write(self):
+        from app.modules.documents.dao import DocumentDAO
+
+        self.db["documents"].update_one(
+            {"_id": ObjectId(VALID_ID)},
+            {"$set": {"validation_status": "validated"}},
+        )
+        dao = DocumentDAO(self.db)
+        assert dao.update_metadata_if_current(
+            VALID_ID, {"numero_facture": "F-1"},
+            run_id="run-x", expected_revision=3,
+        ) is None
+
+    def test_abandoned_claim_takeover_after_ttl(self):
+        from datetime import timedelta
+
+        from app.modules.analysis.dao import AnalysisDAO
+
+        dao = AnalysisDAO(self.db)
+        token1 = dao.claim_run(VALID_ID, 1, "run-x")
+        assert token1 is not None  # Token returned on success
+        # Rejeu immédiat : refusé.
+        assert dao.claim_run(VALID_ID, 1, "run-x") is None
+        # Claim abandonné (crash) : reprise après expiration du TTL.
+        stale_at = datetime.now(timezone.utc) - timedelta(seconds=300)
+        self.db["document_analyses"].update_one(
+            {"document_id": ObjectId(VALID_ID)},
+            {"$set": {"_suggestion_claimed_at": stale_at}},
+        )
+        token2 = dao.claim_run(VALID_ID, 1, "run-x")
+        assert token2 is not None
+        assert token2 != token1  # Nouveau token généré pour le takeover
+
+    def test_update_if_run_blocked_on_validated_document(self):
+        from app.modules.documents.dao import DocumentDAO
+
+        self.db["documents"].update_one(
+            {"_id": ObjectId(VALID_ID)},
+            {"$set": {"validation_status": "validated"}},
+        )
+        dao = DocumentDAO(self.db)
+        assert dao.update_if_run(
+            VALID_ID, {"metadata": {"fournisseur": "X"}}, "run-x",
+            expected_revision=3,
+        ) is None
+        stored = self.db["documents"].find_one({"_id": ObjectId(VALID_ID)})
+        assert stored["metadata"] == {"fournisseur": "Manuel"}
+
+    def test_rejected_fields_scoped_to_run_latest_decision_wins(self):
+        from datetime import timedelta
+
+        from app.modules.documents.history import HistoryDAO
+
+        oid = ObjectId(VALID_ID)
+        base = datetime.now(timezone.utc)
+        events = [
+            {"document_id": oid, "action": "suggestion_rejected",
+             "event_id": "evt-rej-old",
+             "extras": {"field": "numero_facture", "run_id": "run-old"},
+             "date_creation": base},
+            {"document_id": oid, "action": "suggestion_rejected",
+             "event_id": "evt-rej-x",
+             "extras": {"field": "fournisseur", "run_id": "run-x"},
+             "date_creation": base},
+            {"document_id": oid, "action": "suggestion_applied",
+             "event_id": "evt-app-x",
+             "extras": {"field": "fournisseur", "run_id": "run-x"},
+             "date_creation": base + timedelta(seconds=1)},
+        ]
+        self.db["document_history_events"].insert_many(events)
+        dao = HistoryDAO(self.db)
+        # Ancien run : ne bloque pas le run courant.
+        assert dao.find_rejected_fields(VALID_ID, run_id="run-x") == set()
+        assert dao.find_rejected_fields(
+            VALID_ID, run_id="run-old"
+        ) == {"numero_facture"}

@@ -33,11 +33,13 @@ from app.modules.analysis.schema import (
     ApplySuggestionResponse,
     ClassificationCandidate,
     DocumentAnalysisResponse,
+    FieldDecisionRequest,
     RejectSuggestionRequest,
 )
 from app.modules.analysis.service import AnalysisService
 from app.modules.documents.exceptions import (
     DocumentNotFoundError,
+    DocumentValidationConflictError,
     DocumentVersionNotFoundError,
 )
 from app.modules.documents.exceptions import (
@@ -67,7 +69,14 @@ def handle_analysis_error(e: Exception) -> HTTPException:
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
         )
-    if isinstance(e, (AnalysisInProgressError, AnalysisStaleSuggestionError)):
+    if isinstance(
+        e,
+        (
+            AnalysisInProgressError,
+            AnalysisStaleSuggestionError,
+            DocumentValidationConflictError,
+        ),
+    ):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(e)
         )
@@ -257,6 +266,64 @@ def reject_suggestion(
         return _to_response(
             AnalysisService().reject_suggestion(
                 document_id, current_user, options
+            )
+        )
+    except Exception as e:
+        raise handle_analysis_error(e) from None
+
+
+@router.post(
+    "/{document_id}/analysis/fields/{field}/accept",
+    response_model=ApplySuggestionResponse,
+    summary="Accepter un champ suggéré (décision par champ)",
+)
+def accept_suggestion_field(
+    document_id: str,
+    field: str,
+    body: Optional[FieldDecisionRequest] = None,
+    current_user: User = Depends(
+        require_permission("documents:write")
+    ),
+) -> ApplySuggestionResponse:
+    """Applique UN seul champ de ``suggested_metadata`` au document.
+
+    Écriture conditionnée au run courant, à la révision metadata
+    attendue et à « non validé définitivement » (``409`` sinon, rien
+    n'est écrit). Décision tracée par événement déterministe par champ.
+    """
+    options = body if body is not None else FieldDecisionRequest()
+    try:
+        document, analysis = AnalysisService().apply_suggestion_field(
+            document_id, current_user, field, options
+        )
+        return ApplySuggestionResponse(
+            document=document, analysis=_to_response(analysis)
+        )
+    except Exception as e:
+        raise handle_analysis_error(e) from None
+
+
+@router.post(
+    "/{document_id}/analysis/fields/{field}/reject",
+    response_model=DocumentAnalysisResponse,
+    summary="Rejeter un champ suggéré (décision par champ)",
+)
+def reject_suggestion_field(
+    document_id: str,
+    field: str,
+    body: Optional[FieldDecisionRequest] = None,
+    current_user: User = Depends(
+        require_permission("documents:write")
+    ),
+) -> DocumentAnalysisResponse:
+    """Rejette UN champ suggéré : aucune modification du document,
+    seule la décision (par champ) est tracée. ``409`` si le run a
+    été relancé depuis (``expected_run_id``)."""
+    options = body if body is not None else FieldDecisionRequest()
+    try:
+        return _to_response(
+            AnalysisService().reject_suggestion_field(
+                document_id, current_user, field, options
             )
         )
     except Exception as e:

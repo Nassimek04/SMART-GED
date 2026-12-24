@@ -49,6 +49,8 @@ class DocumentResponse(BaseModel):
     updated_by: Optional[str] = None
     deleted_at: Optional[datetime] = None
     deleted_by: Optional[str] = None
+    # Révision optimiste des metadata (0 si absente sur les anciens docs).
+    metadata_revision: int = 0
     current_file: Optional[DocumentVersionResponse] = None
 
 
@@ -124,6 +126,9 @@ class CorrectFieldRequest(BaseModel):
 
     field_name: str = Field(min_length=1, max_length=100)
     value: Any = None
+    # CAS optimiste optionnel : 409 si la révision a changé entre la
+    # lecture du client et l'écriture (correction concurrente).
+    expected_metadata_revision: Optional[int] = Field(default=None, ge=0)
 
     @field_validator("value")
     @classmethod
@@ -145,6 +150,7 @@ class CorrectionResponse(BaseModel):
     message: str = ""
     statut_verification: Optional[str] = None
     verification: Optional[VerificationResultResponse] = None
+    metadata_revision: Optional[int] = None
 
 
 class VerificationStatusResponse(VerificationResultResponse):

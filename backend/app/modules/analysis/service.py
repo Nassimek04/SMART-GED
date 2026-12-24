@@ -46,16 +46,18 @@ from app.modules.analysis.model import (
     STATUT_PARTIAL,
     STATUT_PROCESSING,
 )
-from app.modules.analysis.schema import ApplySuggestionRequest
+from app.modules.analysis.schema import ApplySuggestionRequest, FieldDecisionRequest
 from app.modules.categories.dao import CategoryDAO
 from app.modules.categories.model import Category
 from app.modules.documents.dao import DocumentDAO, DocumentVersionDAO
 from app.modules.documents.exceptions import (
     DocumentNotFoundError,
+    DocumentValidationConflictError,
     DocumentVersionNotFoundError,
 )
 from app.modules.documents.model import (
     STATUT_ACTIF,
+    VALIDATION_VALIDATED,
     Document,
     DocumentVersion,
     get_extension,
@@ -658,6 +660,17 @@ class AnalysisService:
 
     # -- Application d'une suggestion ---------------------------------------
 
+    @staticmethod
+    def _ensure_not_definitively_validated(document: dict[str, Any]) -> None:
+        """Un document définitivement validé (Member 2) est figé : aucune
+        suggestion (globale ou par champ) ne peut plus modifier ses
+        métadonnées — le CAS DAO ``validation_status != validated``
+        reste le garde-fou atomique final."""
+        if document.get("validation_status") == VALIDATION_VALIDATED:
+            raise DocumentValidationConflictError(
+                "Document définitivement validé : métadonnées figées."
+            )
+
     def apply_suggestion(
         self,
         document_id: str,
@@ -674,6 +687,7 @@ class AnalysisService:
           les règles de Sprint 3 ; sinon 422.
         """
         document = self._load_visible_document(document_id, current_user)
+        self._ensure_not_definitively_validated(document)
         version_number = int(document.get("current_version", 1))
         stored = self.analysis_dao.find(document_id, version_number)
         if stored is None:
@@ -708,7 +722,14 @@ class AnalysisService:
 
         if options.apply_metadata and analysis.suggested_metadata:
             current_metadata = dict(document.get("metadata") or {})
+            # Récupérer les champs rejetés par l'utilisateur pour les ignorer
+            rejected_fields = self.history_service.dao.find_rejected_fields(
+                document_id, run_id=analysis.analysis_run_id
+            )
             for key, value in analysis.suggested_metadata.items():
+                # Ignorer les champs rejetés et les champs déjà renseignés
+                if key in rejected_fields:
+                    continue
                 if (
                     options.overwrite
                     or current_metadata.get(key) in (None, "", [])
@@ -760,24 +781,63 @@ class AnalysisService:
         # au run : un rejeu concurrent ou une relance entre-temps
         # rendent matched=0 → refus périmé, jamais d'écriture aveugle.
         run_id_to_apply = analysis.analysis_run_id
-        if run_id_to_apply and not self.analysis_dao.claim_run(
-            document_id, version_number, run_id_to_apply
-        ):
-            raise AnalysisStaleSuggestionError(
-                "Suggestion périmée : l'analyse a été relancée depuis. "
-                "Rechargez l'analyse courante avant de décider."
+        claim_token = None
+        if run_id_to_apply:
+            claim_token = self.analysis_dao.claim_run(
+                document_id, version_number, run_id_to_apply
             )
+            if claim_token is None:
+                raise AnalysisStaleSuggestionError(
+                    "Suggestion périmée : l'analyse a été relancée depuis. "
+                    "Rechargez l'analyse courante avant de décider."
+                )
+            # Stocker le token de frappe sur le document pour vérification
+            # lors de l'écriture (prévient un rejeu concurrent ou une prise
+            # de claim après TTL expiration). Revérifier avant l'écriture :
+            # un takeover pendant le stockage invalide ce détenteur.
+            self.document_dao.update(
+                document_id, {"last_claim_token": claim_token}
+            )
+            if not self.analysis_dao.verify_claim_token(
+                document_id, version_number, run_id_to_apply, claim_token
+            ):
+                self.analysis_dao.release_claim(
+                    document_id, version_number, run_id_to_apply,
+                    claim_token=claim_token,
+                )
+                raise AnalysisStaleSuggestionError(
+                    "Suggestion périmée : l'analyse a été relancée depuis. "
+                    "Rechargez l'analyse courante avant de décider."
+                )
 
         updates["date_modification"] = datetime.now(timezone.utc)
         if run_id_to_apply:
-            updated = self.document_dao.update_if_run(
-                document_id, updates, run_id_to_apply
-            )
+            # CAS révision : la révision lue au chargement doit toujours
+            # être celle du document — sinon une correction manuelle
+            # concurrente serait écrasée (lost update). Échec du CAS ou
+            # exception d'écriture → réservation libérée, rien d'écrit.
+            try:
+                updated = self.document_dao.update_if_run(
+                    document_id,
+                    updates,
+                    run_id_to_apply,
+                    expected_revision=int(
+                        document.get("metadata_revision") or 0
+                    ),
+                    claim_token=claim_token,
+                )
+            except Exception:
+                self.analysis_dao.release_claim(
+                    document_id, version_number, run_id_to_apply,
+                    claim_token=claim_token,
+                )
+                raise
             if updated is None:
                 # Nouvelle analyse a supersédé : libérer la réservation
                 # pour ne pas bloquer de futures décisions légitimes.
                 self.analysis_dao.release_claim(
-                    document_id, version_number, run_id_to_apply
+                    document_id, version_number, run_id_to_apply,
+                    claim_token=claim_token,
                 )
                 raise AnalysisStaleSuggestionError(
                     "Suggestion périmée : l'analyse a été relancée depuis. "
@@ -844,13 +904,27 @@ class AnalysisService:
                 "Suggestion périmée : l'analyse a été relancée depuis. "
                 "Rechargez l'analyse courante avant de décider."
             )
-        if analysis.analysis_run_id and not self.analysis_dao.claim_run(
-            document_id, version_number, analysis.analysis_run_id
+        claim_token = (
+            self.analysis_dao.claim_run(
+                document_id, version_number, analysis.analysis_run_id
+            )
+            if analysis.analysis_run_id
+            else None
+        )
+        if analysis.analysis_run_id and (
+            claim_token is None
+            or not self.analysis_dao.verify_claim_token(
+                document_id, version_number, analysis.analysis_run_id,
+                claim_token,
+            )
         ):
             raise AnalysisStaleSuggestionError(
                 "Suggestion périmée : l'analyse a été relancée depuis. "
                 "Rechargez l'analyse courante avant de décider."
             )
+        # Pour le rejet, on ne modifie pas le document, donc pas de besoin de
+        # stocker le token. Si un autre utilisateur a pris le claim entre le
+        # chargement et ici, l'échec ci-dessus (claim_run -> None) protège.
         self.history_service.record_after_success(
             self.history_service.build_event(
                 document_id=str(document["_id"]),
@@ -865,6 +939,179 @@ class AnalysisService:
                 ),
                 human_decision="rejected",
                 extras={"reason": options.reason} if options.reason else {},
+            )
+        )
+        return analysis
+
+    def _load_analysis_for_field_decision(
+        self, document_id: str, current_user: User, field: str, options
+    ):
+        """Gardes communes acceptation/rejet par champ ; retourne
+        (document, version_number, analysis, valeur suggérée)."""
+        document = self._load_visible_document(document_id, current_user)
+        version_number = int(document.get("current_version", 1))
+        stored = self.analysis_dao.find(document_id, version_number)
+        if stored is None:
+            raise AnalysisNotFoundError(
+                "Aucune analyse n'existe pour ce document."
+            )
+        analysis = self._to_analysis(stored)
+        if analysis.statut not in (STATUT_COMPLETED, STATUT_PARTIAL):
+            raise AnalysisNoSuggestionError(
+                "Cette analyse ne contient pas de suggestion applicable."
+            )
+        if (
+            options.expected_run_id is not None
+            and options.expected_run_id != analysis.analysis_run_id
+        ):
+            raise AnalysisStaleSuggestionError(
+                "Suggestion périmée : l'analyse a été relancée depuis. "
+                "Rechargez l'analyse courante avant de décider."
+            )
+        suggested = (analysis.suggested_metadata or {}).get(field)
+        if suggested is None or suggested == "":
+            raise AnalysisNoSuggestionError(
+                f"Aucune valeur suggérée pour le champ « {field} »."
+            )
+        return document, version_number, analysis, suggested
+
+    def apply_suggestion_field(
+        self,
+        document_id: str,
+        current_user: User,
+        field: str,
+        options: FieldDecisionRequest,
+    ) -> tuple[DocumentResponse, Any]:
+        """Accepte UN champ suggéré (décision humaine par champ).
+
+        Écriture atomiquement conditionnée au run courant ET à la
+        révision metadata attendue (défaut : celle chargée) ET à
+        « non validé définitivement » : une correction manuelle, une
+        validation définitive ou une relance concurrentes font échouer
+        en 409 sans rien écrire. Aucun claim global du run : les champs
+        se décident indépendamment, la déduplication repose sur la CAS
+        de révision + l'id d'événement déterministe par champ.
+        """
+        document, version_number, analysis, suggested = (
+            self._load_analysis_for_field_decision(
+                document_id, current_user, field, options
+            )
+        )
+        self._ensure_not_definitively_validated(document)
+
+        current_metadata = dict(document.get("metadata") or {})
+        previous_value = current_metadata.get(field)
+        new_metadata = dict(current_metadata)
+        new_metadata[field] = suggested
+
+        # Revalidation de l'état final (règles Sprint 3) avant écriture.
+        final_category_id = document.get("category_id")
+        if final_category_id:
+            category_doc = self.category_dao.find_by_id(final_category_id)
+            if category_doc is None or not category_doc.get("actif", True):
+                raise AnalysisNoSuggestionError(
+                    "La catégorie associée n'est plus disponible."
+                )
+            validate_metadata_for_category(
+                new_metadata, Category.from_mongo(category_doc)
+            )
+        else:
+            _validate_free_metadata(new_metadata)
+
+        expected_revision = (
+            options.expected_metadata_revision
+            if options.expected_metadata_revision is not None
+            else int(document.get("metadata_revision") or 0)
+        )
+        updated = self.document_dao.update_metadata_if_current(
+            document_id,
+            new_metadata,
+            run_id=analysis.analysis_run_id,
+            expected_revision=expected_revision,
+        )
+        if updated is None:
+            raise AnalysisStaleSuggestionError(
+                "Conflit de concurrence : le document a changé "
+                "(correction, validation ou nouvelle analyse). "
+                "Rechargez avant de décider."
+            )
+
+        source = (analysis.suggestion_sources or {}).get(field)
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                document_id=str(document["_id"]),
+                action=HistoryAction.SUGGESTION_APPLIED,
+                actor_id=current_user.id,
+                document_version=version_number,
+                changes={
+                    field: {
+                        "previous": previous_value,
+                        "new": suggested,
+                    }
+                },
+                provider=analysis.provider or "deterministic",
+                model_id=analysis.model_id,
+                suggestion_id=self.history_service.deterministic_id(
+                    "suggestion-field",
+                    str(document["_id"]),
+                    version_number,
+                    analysis.analysis_run_id or "",
+                    field,
+                ),
+                human_decision="accepted",
+                extras={
+                    "field": field, "source": source,
+                    "run_id": analysis.analysis_run_id,
+                },
+            )
+        )
+
+        current_version_doc = self.version_dao.find(
+            updated["_id"], int(updated.get("current_version", 1))
+        )
+        response = DocumentService()._to_response(
+            Document.from_mongo(updated),
+            DocumentVersion.from_mongo(current_version_doc),
+        )
+        return response, analysis
+
+    def reject_suggestion_field(
+        self,
+        document_id: str,
+        current_user: User,
+        field: str,
+        options: FieldDecisionRequest,
+    ):
+        """Rejette UN champ suggéré : aucune écriture document, seul
+        l'événement ``suggestion_rejected`` (par champ) est tracé."""
+        document, version_number, analysis, _suggested = (
+            self._load_analysis_for_field_decision(
+                document_id, current_user, field, options
+            )
+        )
+        source = (analysis.suggestion_sources or {}).get(field)
+        self.history_service.record_after_success(
+            self.history_service.build_event(
+                document_id=str(document["_id"]),
+                action=HistoryAction.SUGGESTION_REJECTED,
+                actor_id=current_user.id,
+                document_version=version_number,
+                provider=analysis.provider or "deterministic",
+                model_id=analysis.model_id,
+                suggestion_id=self.history_service.deterministic_id(
+                    "suggestion-field-reject",
+                    str(document["_id"]),
+                    version_number,
+                    analysis.analysis_run_id or "",
+                    field,
+                ),
+                human_decision="rejected",
+                extras={
+                    "field": field,
+                    "source": source,
+                    "run_id": analysis.analysis_run_id,
+                    **({"reason": options.reason} if options.reason else {}),
+                },
             )
         )
         return analysis

@@ -473,7 +473,7 @@ def verify_document(document_id: str, current_user: User = Depends(require_permi
 @router.patch("/{document_id}/correct", response_model=CorrectionResponse, summary="Corriger un champ de metadata")
 def correct_document_field(document_id: str, body: CorrectFieldRequest, current_user: User = Depends(require_permission("documents:write"))):
     try:
-        return DocumentService().corriger_champ_obligatoire(document_id, field_name=body.field_name, value=body.value, corrected_by=current_user.id, viewer_id=current_user.id, is_admin=_is_admin(current_user))
+        return DocumentService().corriger_champ_obligatoire(document_id, field_name=body.field_name, value=body.value, corrected_by=current_user.id, viewer_id=current_user.id, is_admin=_is_admin(current_user), expected_metadata_revision=body.expected_metadata_revision)
     except Exception as e:
         raise handle_document_error(e)
 

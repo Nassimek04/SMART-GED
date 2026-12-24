@@ -39,6 +39,18 @@ def _to_object_id(value: Any) -> Optional[ObjectId]:
         return None
 
 
+def _revision_filter(expected: int) -> dict[str, Any]:
+    """Filtre CAS sur ``metadata_revision`` (hérité absent = 0)."""
+    if expected == 0:
+        return {
+            "$or": [
+                {"metadata_revision": 0},
+                {"metadata_revision": {"$exists": False}},
+            ]
+        }
+    return {"metadata_revision": expected}
+
+
 # ---------------------------------------------------------------------------
 # Recherche avancée (Member 2) : pipelines d'agrégation déterministes.
 #
@@ -469,20 +481,88 @@ class DocumentDAO:
         return self.collection.find_one({"_id": oid})
 
     def update_if_run(
-        self, document_id: Any, fields: dict[str, Any], run_id: str
+        self,
+        document_id: Any,
+        fields: dict[str, Any],
+        run_id: str,
+        expected_revision: Optional[int] = None,
+        claim_token: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Écriture conditionnée au run d'analyse courant du document.
 
         Le filtre exige ``last_analysis_run_id == run_id`` : si une
         analyse plus récente a été persistée entre la lecture de la
         suggestion et la décision, rien n'est écrit (retour ``None``).
+        Avec ``expected_revision``, le filtre exige aussi la révision
+        metadata lue par l'appelant (les documents hérités sans champ
+        valent 0) ; l'écriture incrémente atomiquement la révision,
+        donc une correction manuelle concurrente fait échouer
+        l'application au lieu d'être écrasée (anti lost-update).
+        Avec ``claim_token``, on vérifie le token de frappe pour éliminer
+        les auteurs remplacés (un autre utilisateur a repris le claim
+        après TTL expiration).
         """
         oid = _to_object_id(document_id)
         if oid is None:
             return None
+        filt: dict[str, Any] = {
+            "_id": oid,
+            "last_analysis_run_id": run_id,
+            "validation_status": {"$ne": "validated"},
+        }
+        if claim_token is not None:
+            filt["last_claim_token"] = claim_token
+        update: dict[str, Any] = {"$set": fields}
+        if expected_revision is not None:
+            filt.update(_revision_filter(expected_revision))
+            update["$inc"] = {"metadata_revision": 1}
+        result = self.collection.update_one(filt, update)
+        if getattr(result, "matched_count", 1) == 0:
+            return None
+        return self.collection.find_one({"_id": oid})
+
+    def update_metadata_if_current(
+        self,
+        document_id: Any,
+        metadata: dict[str, Any],
+        run_id: Optional[str] = None,
+        expected_revision: Optional[int] = None,
+        claim_token: Optional[str] = None,
+    ) -> Optional[dict[str, Any]]:
+        """Écriture metadata conditionnée (acceptation par champ).
+
+        Filtres atomiques combinés : run courant (si fourni), révision
+        metadata attendue (si fournie), et jamais sur un document
+        définitivement validé (``validation_status != validated``, les
+        hérités sans champ matchent). Incrémente la révision.
+        Avec ``claim_token``, on vérifie le token de frappe pour éliminer
+        les auteurs remplacés. Retour ``None`` si une condition a changé
+        entre lecture et écriture — rien n'est écrit.
+        """
+        from datetime import datetime, timezone
+
+        oid = _to_object_id(document_id)
+        if oid is None:
+            return None
+        filt: dict[str, Any] = {
+            "_id": oid,
+            "validation_status": {"$ne": "validated"},
+        }
+        if run_id:
+            filt["last_analysis_run_id"] = run_id
+        if claim_token is not None:
+            filt["last_claim_token"] = claim_token
+        if expected_revision is not None:
+            filt.update(_revision_filter(expected_revision))
         result = self.collection.update_one(
-            {"_id": oid, "last_analysis_run_id": run_id},
-            {"$set": fields},
+            filt,
+            {
+                "$set": {
+                    "metadata": metadata,
+                    "date_modification": datetime.now(timezone.utc),
+                },
+                "$inc": {"metadata_revision": 1},
+            },
         )
         if getattr(result, "matched_count", 1) == 0:
             return None

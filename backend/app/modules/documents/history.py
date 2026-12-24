@@ -227,6 +227,48 @@ class HistoryDAO:
     def delete_pending(self, event_id: str) -> None:
         self.pending_collection.delete_one({"event_id": event_id})
 
+    def find_rejected_fields(
+        self, document_id: Any, run_id: Optional[str] = None
+    ) -> set[str]:
+        """Champs rejetés pour le run courant (dernière décision par champ).
+
+        Un rejet d'un ancien run ne bloque pas un nouveau run. Les
+        événements hérités sans ``extras.run_id`` restent conservés
+        (comportement antérieur). Une acceptation par champ postérieure
+        à un rejet retire le champ de l'ensemble.
+        """
+        oid = _to_object_id(document_id) if document_id is not None else None
+        if oid is None:
+            return set()
+        query = {
+            "document_id": oid,
+            "action": {"$in": ["suggestion_rejected", "suggestion_applied"]},
+            "extras.field": {"$exists": True},
+        }
+        projection = {
+            "action": 1, "extras.field": 1, "extras.run_id": 1,
+            "date_creation": 1, "_id": 0,
+        }
+        cursor = self.collection.find(query, projection)
+        try:
+            cursor = cursor.sort("date_creation", 1)
+        except Exception:
+            pass
+        rejected: set[str] = set()
+        for e in cursor or []:
+            extras = e.get("extras") or {}
+            field = extras.get("field")
+            if not field:
+                continue
+            ev_run = extras.get("run_id")
+            if run_id is not None and ev_run is not None and ev_run != run_id:
+                continue
+            if e.get("action") == "suggestion_rejected":
+                rejected.add(str(field))
+            elif e.get("action") == "suggestion_applied":
+                rejected.discard(str(field))
+        return rejected
+
 
 class HistoryService:
     """Enregistrement centralisé, idempotent et récupérable."""

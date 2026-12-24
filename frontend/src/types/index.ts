@@ -187,6 +187,8 @@ export interface GedDocument {
   category_id: string | null;
   owner_id: string | null;
   metadata: Record<string, unknown>;
+  // Révision optimiste des métadonnées (CAS anti lost-update, backend).
+  metadata_revision?: number;
   statut: 'actif' | 'supprime';
   statut_verification?: string | null;
   // Validation définitive (Member 2) : les anciens documents sans champ
@@ -242,6 +244,7 @@ export type VerificationStatusResponse = VerificationResult;
 export interface CorrectFieldRequest {
   field_name: string;
   value: unknown;
+  expected_metadata_revision?: number;
 }
 
 export interface CorrectionResponse {
@@ -254,6 +257,7 @@ export interface CorrectionResponse {
   message: string;
   statut_verification: string | null;
   verification: VerificationResult | null;
+  metadata_revision?: number | null;
 }
 
 export interface ListDocumentsOptions {
@@ -423,6 +427,17 @@ export interface DocumentAnalysis {
   mots_cles: string[];
   entites: AnalysisEntities;
   suggested_metadata: Record<string, unknown>;
+  // Provenance IA (source de vérité : schémas backend analysis).
+  provider?: string | null;
+  model_id?: string | null;
+  analysis_outcome?: string | null;
+  fallback_reason?: string | null;
+  duration_seconds?: number | null;
+  total_tokens?: number | null;
+  evidence?: Record<string, unknown>;
+  analysis_run_id?: string | null;
+  suggestion_sources?: Record<string, string>;
+  disagreements?: Array<Record<string, unknown>>;
   error_code: string | null;
   error_message: string | null;
   analyzed_by: string | null;
@@ -435,6 +450,18 @@ export interface ApplySuggestionRequest {
   apply_category?: boolean;
   apply_metadata?: boolean;
   overwrite?: boolean;
+  expected_run_id?: string;
+}
+
+export interface RejectSuggestionRequest {
+  expected_run_id?: string;
+  reason?: string;
+}
+
+export interface FieldDecisionRequest {
+  expected_run_id?: string;
+  expected_metadata_revision?: number;
+  reason?: string;
 }
 
 export interface ApplySuggestionResponse {
