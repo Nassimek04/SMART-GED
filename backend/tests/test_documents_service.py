@@ -710,6 +710,22 @@ class TestMetadataValidation:
 # ---------------------------------------------------------------------------
 
 class TestOwnership:
+    def test_detail_lifecycle_uses_only_the_current_version(self, env):
+        doc = seed_document(env, current_version=2)
+        analyses = env.db["document_analyses"]
+        analyses.find.return_value = [
+            {"document_id": doc["_id"], "version": 1, "statut": "failed"},
+            {"document_id": doc["_id"], "version": 2, "statut": "processing"},
+        ]
+
+        result = DocumentService().get_document(VALID_ID, "user-1", False)
+
+        assert result.lifecycle_status == "EN_COURS_TRAITEMENT"
+        assert result.statut == "actif"
+        assert analyses.find.call_args.args[0] == {
+            "$or": [{"document_id": doc["_id"], "version": 2}],
+        }
+
     def test_ged_user_sees_only_own_documents(self, env):
         seed_document(env, owner_id="user-1")
         service = DocumentService()

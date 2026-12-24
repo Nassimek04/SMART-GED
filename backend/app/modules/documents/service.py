@@ -20,6 +20,7 @@ from pymongo import DESCENDING
 from pymongo.errors import DuplicateKeyError
 
 from app.core.database import get_database, get_gridfs
+from app.modules.analysis.dao import AnalysisDAO
 from app.modules.analysis.model import STATUTS as ANALYSIS_STATUTS
 from app.modules.categories.dao import CategoryDAO
 from app.modules.categories.exceptions import CategoryNotFoundError
@@ -27,6 +28,7 @@ from app.modules.categories.model import Category, CategoryFieldType
 from app.modules.documents.dao import (
     DocumentDAO,
     DocumentVersionDAO,
+    _revision_filter,
     _to_object_id,
 )
 from app.modules.documents.exceptions import (
@@ -53,6 +55,7 @@ from app.modules.documents.history import (
     HistoryWriteError,
     sanitize_value,
 )
+from app.modules.documents.lifecycle import resolve_lifecycle
 from app.modules.documents.model import (
     ALLOWED_CONTENT_TYPES,
     ALLOWED_EXTENSIONS,
@@ -351,6 +354,7 @@ class DocumentService:
         self,
         document: Document,
         current: Optional[DocumentVersion],
+        analysis_status: str | None = None,
     ) -> DocumentResponse:
         return DocumentResponse(
             id=document.id,
@@ -361,6 +365,9 @@ class DocumentService:
             metadata=document.metadata,
             statut=document.statut,
             statut_verification=document.statut_verification,
+            lifecycle_status=resolve_lifecycle(
+                document.validation_status, document.statut_verification, analysis_status
+            ),
             # Anciens documents sans champ : exposés comme "pending".
             validation_status=document.validation_status
             or VALIDATION_PENDING,
@@ -402,6 +409,21 @@ class DocumentService:
             if version is not None:
                 versions[version.document_id] = version
         return versions
+
+    def _current_analysis_statuses(self, docs: list[dict[str, Any]]) -> dict[tuple[str, int], str]:
+        if not docs:
+            return {}
+        return AnalysisDAO(self.db).find_statuses([
+            (doc["_id"], int(doc.get("current_version", 1))) for doc in docs
+        ])
+
+    def _to_current_response(self, doc: dict[str, Any]) -> DocumentResponse:
+        document = Document.from_mongo(doc)
+        statuses = self._current_analysis_statuses([doc])
+        return self._to_response(
+            document, self._current_version(doc),
+            statuses.get((document.id, document.current_version)),
+        )
 
     # -- Règles de propriété ------------------------------------------------
 
@@ -680,9 +702,7 @@ class DocumentService:
         is_admin: bool,
     ) -> DocumentResponse:
         doc = self._load_visible(document_id, viewer_id, is_admin)
-        return self._to_response(
-            Document.from_mongo(doc), self._current_version(doc)
-        )
+        return self._to_current_response(doc)
 
     def list_documents(
         self,
@@ -729,13 +749,15 @@ class DocumentService:
         )
         total = self.document_dao.count(**filter_kwargs)
         current_versions = self._attach_current_versions(docs)
+        analysis_statuses = self._current_analysis_statuses(docs)
 
         items = []
         for d in docs:
             document = Document.from_mongo(d)
             items.append(
                 self._to_response(
-                    document, current_versions.get(document.id)
+                    document, current_versions.get(document.id),
+                    analysis_statuses.get((document.id, document.current_version)),
                 )
             )
         return PaginatedDocuments(
@@ -911,7 +933,9 @@ class DocumentService:
                 current = DocumentVersion.from_mongo(version_rows[0])
             if current is None:
                 current = self._current_version(d)
-            response = self._to_response(Document.from_mongo(d), current)
+            response = self._to_response(
+                Document.from_mongo(d), current, analysis.get("statut") if analysis else None
+            )
             extrait = None
             if clean_q:
                 extrait = self._search_extrait(
@@ -979,8 +1003,6 @@ class DocumentService:
             fields["updated_by"] = updated_by
 
         # Anti-lost-update et validated guard : CAS révision + blocage document validé.
-        from app.modules.documents.dao import _revision_filter
-
         current_revision = int(doc.get("metadata_revision") or 0)
         is_metadata_change = "metadata" in fields or "category_id" in fields or any(k in fields for k in ("titre", "description"))
         if is_metadata_change:
@@ -1055,10 +1077,7 @@ class DocumentService:
                 )
         if not updated:
             raise DocumentNotFoundError("Document introuvable.")
-        return self._to_response(
-            Document.from_mongo(updated),
-            self._current_version(updated),
-        )
+        return self._to_current_response(updated)
 
     # -- Versions ------------------------------------------------------------
 
@@ -1516,8 +1535,6 @@ class DocumentService:
             "metadata": metadata, "statut_verification": STATUT_NON_VERIFI,
             "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc),
             "metadata_revision": current_revision + 1}
-        from app.modules.documents.dao import _revision_filter
-
         # CAS toujours actif (révision du client si fournie, sinon celle
         # lue) + garde « validé » atomique : ni une correction/acceptation
         # concurrente ni une validation définitive ne peuvent être
@@ -1724,11 +1741,14 @@ class DocumentService:
             changed=changed,
         )
 
-    def _require_validatable(self, doc: dict[str, Any]) -> None:
+    def _require_validatable(
+        self, doc: dict[str, Any], *, require_category: bool = False
+    ) -> None:
         """Gardes communes (409/422) avant validation ou rejet.
 
         - document supprimé → 409 ;
         - vérification Member 1 non terminée → 409 ;
+        - catégorie absente pour une validation définitive → 422 ;
         - champs obligatoires manquants / invalides (recontrôlés au
           moment de la validation, les metadata ont pu changer) → 422.
         """
@@ -1743,6 +1763,10 @@ class DocumentService:
             raise DocumentValidationConflictError(
                 "Vérification non terminée : validation impossible."
             )
+        if require_category and not doc.get("category_id"):
+            raise DocumentValidationError(
+                "Attribuez une catégorie au document avant de le valider."
+            )
         analysis = self._analyse_metadata(doc)
         if analysis["champs_manquants"]:
             raise MandatoryFieldMissingError(analysis["champs_manquants"][0])
@@ -1755,6 +1779,8 @@ class DocumentService:
         target: str,
         fields: dict[str, Any],
         event: HistoryEvent,
+        *,
+        extra_filter: dict[str, Any] | None = None,
     ) -> ValidationResponse:
         """Écrit l'état cible + son événement (CAS idempotent).
 
@@ -1767,7 +1793,7 @@ class DocumentService:
                 doc,
                 fields,
                 event,
-                extra_filter={"validation_status": {"$ne": target}},
+                extra_filter={"validation_status": {"$ne": target}, **(extra_filter or {})},
             )
         except HistoryWriteError:
             fresh = self.document_dao.find_by_id(str(doc["_id"]))
@@ -1828,7 +1854,7 @@ class DocumentService:
             )
         if previous == VALIDATION_VALIDATED:
             return self._validation_response(doc, changed=False)
-        self._require_validatable(doc)
+        self._require_validatable(doc, require_category=True)
         now = datetime.now(timezone.utc)
         fields: dict[str, Any] = {
             "validation_status": VALIDATION_VALIDATED,
@@ -1852,7 +1878,14 @@ class DocumentService:
             now=now,
         )
         return self._write_validation(
-            doc, VALIDATION_VALIDATED, fields, event
+            doc, VALIDATION_VALIDATED, fields, event,
+            extra_filter={
+                "statut": doc.get("statut"),
+                "statut_verification": doc.get("statut_verification"),
+                "category_id": doc["category_id"],
+                "current_version": doc.get("current_version"),
+                **_revision_filter(int(doc.get("metadata_revision") or 0)),
+            },
         )
 
     def reject_document(

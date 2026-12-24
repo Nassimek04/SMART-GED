@@ -52,6 +52,21 @@ class AnalysisDAO:
             {"document_id": oid, "version": int(version)}
         )
 
+    def find_statuses(self, versions: list[tuple[ObjectId, int]]) -> dict[tuple[str, int], str]:
+        if not versions:
+            return {}
+        rows = self.collection.find(
+            {"$or": [
+                {"document_id": document_id, "version": version}
+                for document_id, version in versions
+            ]},
+            {"document_id": 1, "version": 1, "statut": 1},
+        )
+        return {
+            (str(row["document_id"]), row["version"]): row["statut"]
+            for row in rows if "statut" in row
+        }
+
     def upsert(
         self, document_id: Any, version: int, fields: dict[str, Any]
     ) -> Optional[dict[str, Any]]:
