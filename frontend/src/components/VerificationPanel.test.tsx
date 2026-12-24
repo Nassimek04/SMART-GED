@@ -256,6 +256,23 @@ describe('VerificationPanel AI suggestions', () => {
     await waitFor(() => expect((screen.getByLabelText(/Numéro/) as HTMLInputElement).value).toBe('BROUILLON'));
   });
 
+  it('successful accept preserves unsaved correction input in another field', async () => {
+    vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
+    const analysis = baseAnalysis();
+    vi.mocked(apiClient.acceptSuggestionField).mockResolvedValue({
+      document: { ...doc, metadata_revision: 4 }, analysis,
+    } as never);
+    const user = userEvent.setup();
+    renderPanelWithAnalysis(doc, analysis);
+    const montantInput = await screen.findByLabelText(/Montant/) as HTMLInputElement;
+    await user.clear(montantInput);
+    await user.type(montantInput, '1300');
+    expect(montantInput.value).toBe('1300');
+    await user.click((await screen.findAllByText('Accepter'))[0]);
+    await waitFor(() => expect(apiClient.acceptSuggestionField).toHaveBeenCalled());
+    await waitFor(() => expect((screen.getByLabelText(/Montant/) as HTMLInputElement).value).toBe('1300'));
+  });
+
   it('definitively validated document shows no accept/reject buttons', async () => {
     vi.mocked(apiClient.getVerificationStatus).mockResolvedValue(baseVerification());
     const validatedDoc = { ...doc, validation_status: 'validated' } as unknown as GedDocument;

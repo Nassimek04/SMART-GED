@@ -724,7 +724,7 @@ class AnalysisService:
             current_metadata = dict(document.get("metadata") or {})
             # Récupérer les champs rejetés par l'utilisateur pour les ignorer
             rejected_fields = self.history_service.dao.find_rejected_fields(
-                document_id
+                document_id, run_id=analysis.analysis_run_id
             )
             for key, value in analysis.suggested_metadata.items():
                 # Ignorer les champs rejetés et les champs déjà renseignés
@@ -793,10 +793,22 @@ class AnalysisService:
                 )
             # Stocker le token de frappe sur le document pour vérification
             # lors de l'écriture (prévient un rejeu concurrent ou une prise
-            # de claim après TTL expiration).
+            # de claim après TTL expiration). Revérifier avant l'écriture :
+            # un takeover pendant le stockage invalide ce détenteur.
             self.document_dao.update(
                 document_id, {"last_claim_token": claim_token}
             )
+            if not self.analysis_dao.verify_claim_token(
+                document_id, version_number, run_id_to_apply, claim_token
+            ):
+                self.analysis_dao.release_claim(
+                    document_id, version_number, run_id_to_apply,
+                    claim_token=claim_token,
+                )
+                raise AnalysisStaleSuggestionError(
+                    "Suggestion périmée : l'analyse a été relancée depuis. "
+                    "Rechargez l'analyse courante avant de décider."
+                )
 
         updates["date_modification"] = datetime.now(timezone.utc)
         if run_id_to_apply:
@@ -816,14 +828,16 @@ class AnalysisService:
                 )
             except Exception:
                 self.analysis_dao.release_claim(
-                    document_id, version_number, run_id_to_apply
+                    document_id, version_number, run_id_to_apply,
+                    claim_token=claim_token,
                 )
                 raise
             if updated is None:
                 # Nouvelle analyse a supersédé : libérer la réservation
                 # pour ne pas bloquer de futures décisions légitimes.
                 self.analysis_dao.release_claim(
-                    document_id, version_number, run_id_to_apply
+                    document_id, version_number, run_id_to_apply,
+                    claim_token=claim_token,
                 )
                 raise AnalysisStaleSuggestionError(
                     "Suggestion périmée : l'analyse a été relancée depuis. "
@@ -890,8 +904,19 @@ class AnalysisService:
                 "Suggestion périmée : l'analyse a été relancée depuis. "
                 "Rechargez l'analyse courante avant de décider."
             )
-        if analysis.analysis_run_id and not self.analysis_dao.claim_run(
-            document_id, version_number, analysis.analysis_run_id
+        claim_token = (
+            self.analysis_dao.claim_run(
+                document_id, version_number, analysis.analysis_run_id
+            )
+            if analysis.analysis_run_id
+            else None
+        )
+        if analysis.analysis_run_id and (
+            claim_token is None
+            or not self.analysis_dao.verify_claim_token(
+                document_id, version_number, analysis.analysis_run_id,
+                claim_token,
+            )
         ):
             raise AnalysisStaleSuggestionError(
                 "Suggestion périmée : l'analyse a été relancée depuis. "
@@ -1034,7 +1059,10 @@ class AnalysisService:
                     field,
                 ),
                 human_decision="accepted",
-                extras={"field": field, "source": source},
+                extras={
+                    "field": field, "source": source,
+                    "run_id": analysis.analysis_run_id,
+                },
             )
         )
 
@@ -1081,6 +1109,7 @@ class AnalysisService:
                 extras={
                     "field": field,
                     "source": source,
+                    "run_id": analysis.analysis_run_id,
                     **({"reason": options.reason} if options.reason else {}),
                 },
             )

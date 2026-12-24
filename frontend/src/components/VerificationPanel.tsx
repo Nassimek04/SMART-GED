@@ -99,8 +99,12 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
         setCurrentAnalysis(result.analysis);
         if (result.document?.metadata_revision !== undefined) setDocRevision(result.document.metadata_revision);
         showToast('success', `Suggestion acceptée pour « ${fieldLabel(field)} »`);
+        // Preserve unsaved correction-form edits (same intent as the 409 path):
+        // load(true) refreshes verification status without resetting baseMetadata,
+        // so MetadataCorrectionForm does not wipe in-progress typing.
+        preserveFormRef.current = true;
+        await load(true);
         preserveFormRef.current = false;
-        await load(false);
         await onRefreshed?.();
       } else {
         const result = await apiClient.rejectSuggestionField(document.id, field, { expected_run_id });

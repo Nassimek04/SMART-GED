@@ -870,6 +870,36 @@ class TestMongoAtomicClaim:
         # Release sur run inexistant → False
         assert dao.release_claim(VALID_ID, 2, "run-2") is False
 
+    def test_expired_holder_cannot_release_newer_claim(self):
+        from datetime import timedelta
+
+        from app.modules.analysis.dao import AnalysisDAO
+
+        dao = AnalysisDAO(self.db)
+        self.db["document_analyses"].insert_one({
+            "document_id": ObjectId(VALID_ID), "version": 3,
+            "analysis_run_id": "run-fence",
+        })
+        token1 = dao.claim_run(VALID_ID, 3, "run-fence")
+        assert token1 is not None
+        stale_at = datetime.now(timezone.utc) - timedelta(seconds=300)
+        self.db["document_analyses"].update_one(
+            {"document_id": ObjectId(VALID_ID), "version": 3},
+            {"$set": {"_suggestion_claimed_at": stale_at}},
+        )
+        token2 = dao.claim_run(VALID_ID, 3, "run-fence")
+        assert token2 is not None and token2 != token1
+        # L'ancien détenteur ne peut ni vérifier ni libérer le nouveau claim.
+        assert dao.verify_claim_token(VALID_ID, 3, "run-fence", token1) is False
+        assert dao.release_claim(
+            VALID_ID, 3, "run-fence", claim_token=token1
+        ) is False
+        assert dao.verify_claim_token(VALID_ID, 3, "run-fence", token2) is True
+        # Le détenteur actuel libère normalement.
+        assert dao.release_claim(
+            VALID_ID, 3, "run-fence", claim_token=token2
+        ) is True
+
 
 # ---------------------------------------------------------------------------
 # Décisions par champ (sprint frontend IA) : CAS révision, garde
@@ -1093,3 +1123,47 @@ class TestMongoRevisionAndClaimTTL:
         token2 = dao.claim_run(VALID_ID, 1, "run-x")
         assert token2 is not None
         assert token2 != token1  # Nouveau token généré pour le takeover
+
+    def test_update_if_run_blocked_on_validated_document(self):
+        from app.modules.documents.dao import DocumentDAO
+
+        self.db["documents"].update_one(
+            {"_id": ObjectId(VALID_ID)},
+            {"$set": {"validation_status": "validated"}},
+        )
+        dao = DocumentDAO(self.db)
+        assert dao.update_if_run(
+            VALID_ID, {"metadata": {"fournisseur": "X"}}, "run-x",
+            expected_revision=3,
+        ) is None
+        stored = self.db["documents"].find_one({"_id": ObjectId(VALID_ID)})
+        assert stored["metadata"] == {"fournisseur": "Manuel"}
+
+    def test_rejected_fields_scoped_to_run_latest_decision_wins(self):
+        from datetime import timedelta
+
+        from app.modules.documents.history import HistoryDAO
+
+        oid = ObjectId(VALID_ID)
+        base = datetime.now(timezone.utc)
+        events = [
+            {"document_id": oid, "action": "suggestion_rejected",
+             "event_id": "evt-rej-old",
+             "extras": {"field": "numero_facture", "run_id": "run-old"},
+             "date_creation": base},
+            {"document_id": oid, "action": "suggestion_rejected",
+             "event_id": "evt-rej-x",
+             "extras": {"field": "fournisseur", "run_id": "run-x"},
+             "date_creation": base},
+            {"document_id": oid, "action": "suggestion_applied",
+             "event_id": "evt-app-x",
+             "extras": {"field": "fournisseur", "run_id": "run-x"},
+             "date_creation": base + timedelta(seconds=1)},
+        ]
+        self.db["document_history_events"].insert_many(events)
+        dao = HistoryDAO(self.db)
+        # Ancien run : ne bloque pas le run courant.
+        assert dao.find_rejected_fields(VALID_ID, run_id="run-x") == set()
+        assert dao.find_rejected_fields(
+            VALID_ID, run_id="run-old"
+        ) == {"numero_facture"}

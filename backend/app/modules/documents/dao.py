@@ -505,7 +505,11 @@ class DocumentDAO:
         oid = _to_object_id(document_id)
         if oid is None:
             return None
-        filt: dict[str, Any] = {"_id": oid, "last_analysis_run_id": run_id}
+        filt: dict[str, Any] = {
+            "_id": oid,
+            "last_analysis_run_id": run_id,
+            "validation_status": {"$ne": "validated"},
+        }
         if claim_token is not None:
             filt["last_claim_token"] = claim_token
         update: dict[str, Any] = {"$set": fields}

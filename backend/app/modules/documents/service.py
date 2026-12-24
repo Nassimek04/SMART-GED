@@ -1026,10 +1026,33 @@ class DocumentService:
                 changes=changes,
                 provider="manual",
             )
-            extra_filter = _revision_filter(current_revision) if is_metadata_change else None
+            extra_filter = None
+            if is_metadata_change:
+                # CAS révision + garde « validé » dans le filtre atomique :
+                # une validation définitive concurrente ne peut pas être
+                # contournée entre la lecture et l'écriture.
+                extra_filter = {
+                    "validation_status": {"$ne": "validated"},
+                    **_revision_filter(current_revision),
+                }
             updated = self._write_atomic(doc, fields, event, extra_filter=extra_filter)
         else:
-            updated = self.document_dao.update(document_id, fields)
+            # Aucun changement vs lecture : ne pas réécrire aveuglément
+            # (cela écraserait une écriture concurrente et la révision).
+            # Écriture conditionnelle identique, sans événement.
+            no_change_filter = None
+            if is_metadata_change:
+                no_change_filter = {
+                    "validation_status": {"$ne": "validated"},
+                    **_revision_filter(current_revision),
+                }
+            updated = self.document_dao.update_if_no_pending(
+                document_id, fields, extra_filter=no_change_filter
+            )
+            if updated is None:
+                raise HistoryWriteError(
+                    "Mise à jour concurrente détectée : réessayez l'opération."
+                )
         if not updated:
             raise DocumentNotFoundError("Document introuvable.")
         return self._to_response(
@@ -1493,20 +1516,37 @@ class DocumentService:
             "metadata": metadata, "statut_verification": STATUT_NON_VERIFI,
             "updated_by": corrected_by, "date_modification": datetime.now(timezone.utc),
             "metadata_revision": current_revision + 1}
-        extra_filter = None
-        if expected_metadata_revision is not None:
-            from app.modules.documents.dao import _revision_filter
+        from app.modules.documents.dao import _revision_filter
 
-            extra_filter = _revision_filter(int(expected_metadata_revision))
+        # CAS toujours actif (révision du client si fournie, sinon celle
+        # lue) + garde « validé » atomique : ni une correction/acceptation
+        # concurrente ni une validation définitive ne peuvent être
+        # écrasées/contournées entre la lecture et l'écriture.
+        effective_revision = (
+            int(expected_metadata_revision)
+            if expected_metadata_revision is not None
+            else current_revision
+        )
+        extra_filter = {
+            "validation_status": {"$ne": "validated"},
+            **_revision_filter(effective_revision),
+        }
         try:
             updated = self._write_atomic(doc, write_fields, event, extra_filter=extra_filter)
         except HistoryWriteError:
-            if expected_metadata_revision is not None:
-                fresh = self.document_dao.find_by_id(str(doc["_id"]))
-                if fresh is not None and int(fresh.get("metadata_revision") or 0) != int(expected_metadata_revision):
-                    raise DocumentValidationConflictError(
-                        "Métadonnées modifiées entre-temps : rechargez le document."
-                    )
+            fresh = self.document_dao.find_by_id(str(doc["_id"]))
+            if fresh is not None and (
+                fresh.get("validation_status") or ""
+            ) == "validated":
+                raise DocumentValidationConflictError(
+                    "Document définitivement validé : correction impossible."
+                )
+            if fresh is not None and int(
+                fresh.get("metadata_revision") or 0
+            ) != effective_revision:
+                raise DocumentValidationConflictError(
+                    "Métadonnées modifiées entre-temps : rechargez le document."
+                )
             raise
         updated = updated or {**doc, "metadata": metadata}
         return CorrectionResponse(success=True, changed=True, document_id=str(doc["_id"]), field=field_name,

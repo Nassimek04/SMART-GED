@@ -142,23 +142,35 @@ class AnalysisDAO:
         )
         return doc is not None
 
-    def release_claim(self, document_id: Any, version: int, run_id: str) -> bool:
+    def release_claim(
+        self,
+        document_id: Any,
+        version: int,
+        run_id: str,
+        claim_token: Optional[str] = None,
+    ) -> bool:
         """Libère la réservation d'un run (rollback si application échouée).
 
         Utilisé quand l'application échoue car une analyse plus récente
         a supersédé le run : on nettoie le drapeau pour ne pas bloquer
         de futures décisions légitimes sur le bon run.
+        Avec ``claim_token``, seul le détenteur actuel libère : un
+        ancien détenteur remplacé (takeover TTL) ne peut pas effacer
+        le claim de son successeur.
         """
         oid = _to_object_id(document_id)
         if oid is None:
             return False
+        filt: dict[str, Any] = {
+            "document_id": oid,
+            "version": int(version),
+            "analysis_run_id": run_id,
+            "_suggestion_claimed_run": run_id,
+        }
+        if claim_token is not None:
+            filt["_suggestion_claim_token"] = claim_token
         result = self.collection.update_one(
-            {
-                "document_id": oid,
-                "version": int(version),
-                "analysis_run_id": run_id,
-                "_suggestion_claimed_run": run_id,
-            },
+            filt,
             {
                 "$unset": {
                     "_suggestion_claimed_run": "",
