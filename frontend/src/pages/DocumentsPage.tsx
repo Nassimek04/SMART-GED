@@ -4,10 +4,12 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import { apiClient, ApiError } from '../api/client';
@@ -31,6 +33,26 @@ import type {
 const PAGE_SIZE = 20;
 const HISTORY_PAGE_SIZE = 20;
 const DOCUMENT_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.txt', '.docx', '.xlsx', '.pptx'];
+
+const FILE_TYPE_LABELS: Record<string, string> = {
+  'application/pdf': 'PDF',
+  'image/png': 'Image PNG',
+  'image/jpeg': 'Image JPEG',
+  'text/plain': 'Texte',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'Excel',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PowerPoint',
+};
+
+function fileTypeLabel(contentType?: string | null): string {
+  if (!contentType) return '—';
+  return FILE_TYPE_LABELS[contentType.split(';')[0].trim().toLowerCase()] ?? 'Fichier';
+}
+
+function focusDetailHeading(heading: HTMLHeadingElement | null) {
+  heading?.focus({ preventScroll: true });
+  heading?.scrollIntoView?.({ block: 'start' });
+}
 const MAX_FILE_SIZE = 20 * 1024 * 1024;
 const FILE_HINT = 'PDF, PNG, JPG, JPEG, TXT, DOCX, XLSX ou PPTX · 20 Mo maximum';
 
@@ -236,6 +258,10 @@ function buildMetadata(
 }
 
 export function DocumentsPage() {
+  const aiView = new URLSearchParams(useLocation().search).get('vue') === 'ia';
+  const analysisHeading = useRef<HTMLHeadingElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const [openAtAnalysis, setOpenAtAnalysis] = useState(false);
   const { user, hasPermission } = useAuth();
   const { showToast } = useToast();
   const canRead = hasPermission('documents:read');
@@ -517,7 +543,24 @@ export function DocumentsPage() {
   // -----------------------------------------------------------------------
   // Détail + historique
   // -----------------------------------------------------------------------
-  const openDetail = (doc: GedDocument) => {
+  useEffect(() => {
+    const heading = analysisHeading.current;
+    if (!openAtAnalysis || detail?.tab !== 'info' || !heading) return;
+
+    focusDetailHeading(heading);
+    const body = heading.closest('.modal-body');
+    if (!body || typeof ResizeObserver === 'undefined') return;
+
+    // Verification data above the heading can arrive after the dialog opens.
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement === heading) heading.scrollIntoView({ block: 'start' });
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [detail?.tab, openAtAnalysis]);
+
+  const openDetail = (doc: GedDocument, atAnalysis = false) => {
+    setOpenAtAnalysis(atAnalysis);
     setDetail({ doc, tab: 'info' });
     setVersions([]);
     setHistoryEvents([]);
@@ -1079,8 +1122,10 @@ export function DocumentsPage() {
       <WorkspaceHeader />
       <main className="dashboard-content">
         <div className="page-header">
-          <h1>Documents</h1>
-          <p>{isAdmin ? 'Tous les documents de l’espace' : 'Vos documents'}</p>
+          <h1>{aiView ? 'Centre IA' : 'Documents'}</h1>
+          <p>{aiView
+            ? 'Choisissez un document pour consulter son texte extrait, sa classification et les suggestions à vérifier.'
+            : isAdmin ? 'Tous les documents de l’espace' : 'Vos documents'}</p>
         </div>
         <div className="documents-toolbar">
           <form className="search-form" onSubmit={handleSearchSubmit} role="search">
@@ -1292,7 +1337,7 @@ export function DocumentsPage() {
                           <div className="record-cell">
                             <span className="file-mark"><Icon name="file" /></span>
                             <span className="record-label">
-                              <button type="button" className="record-title" onClick={() => openDetail(doc)}>
+                              <button type="button" className="record-title" onClick={() => openDetail(doc, aiView)}>
                                 {doc.titre}
                               </button>
                               {doc.current_file && <small>{doc.current_file.filename}</small>}
@@ -1301,12 +1346,19 @@ export function DocumentsPage() {
                                   {doc.extrait}
                                 </small>
                               )}
+                              {canRead && (
+                                <button type="button" className="btn btn-sm btn-analysis"
+                                  aria-label={`Voir l’analyse IA de ${doc.titre}`}
+                                  onClick={() => openDetail(doc, true)}>
+                                  <Icon name="verify" /> Analyse IA
+                                </button>
+                              )}
                             </span>
                           </div>
                         </th>
                         <td>{categoryLabel(doc.category_id)}</td>
                         <td><span className="version-tag">v{doc.current_version}</span></td>
-                        <td><span className="mime-type">{doc.current_file?.content_type ?? '—'}</span></td>
+                        <td>{fileTypeLabel(doc.current_file?.content_type)}</td>
                         <td className="numeric-cell">{formatSize(doc.current_file?.size)}</td>
                         <td className="date-cell"><time dateTime={doc.date_modification}>{formatDate(doc.date_modification)}</time></td>
                         <td>
@@ -1323,7 +1375,7 @@ export function DocumentsPage() {
                           <div className="action-buttons">
                             <button
                               className="btn btn-sm btn-secondary"
-                              onClick={() => openDetail(doc)}
+                              onClick={() => openDetail(doc, aiView)}
                               title="Ouvrir"
                             >
                               Ouvrir <Icon name="arrow" />
@@ -1496,6 +1548,16 @@ export function DocumentsPage() {
         <Modal onClose={closeDetail} title={detail.doc.titre} wide view={detail.tab}>
           {detail.tab === 'info' ? (
             <>
+              <div className="action-buttons detail-analysis-links">
+                <button type="button" className="btn btn-secondary btn-sm"
+                  onClick={() => focusDetailHeading(analysisHeading.current)}>
+                  <Icon name="verify" /> Aller à l’analyse IA
+                </button>
+                <button type="button" className="btn btn-secondary btn-sm"
+                  onClick={() => focusDetailHeading(reviewHeading.current)}>
+                  Aller à la revue humaine
+                </button>
+              </div>
               <dl className="document-metadata">
                 <dt>Description</dt>
                 <dd>{detail.doc.description || '—'}</dd>
@@ -1513,7 +1575,7 @@ export function DocumentsPage() {
                 <dd>{detail.doc.current_file?.filename ?? '—'}</dd>
                 <dt>Type</dt>
                 <dd>
-                  {detail.doc.current_file?.content_type ?? '—'}
+                  {fileTypeLabel(detail.doc.current_file?.content_type)}
                 </dd>
                 <dt>Taille</dt>
                 <dd>{formatSize(detail.doc.current_file?.size)}</dd>
@@ -1596,6 +1658,7 @@ export function DocumentsPage() {
                 )}
               </section>
 
+              <h3 className="review-heading" tabIndex={-1} ref={reviewHeading}>Revue humaine</h3>
               <VerificationPanel
                 key={detail.doc.id}
                 analysis={analysis ?? undefined}
@@ -1612,7 +1675,13 @@ export function DocumentsPage() {
                   className="analysis-panel"
                   aria-label="Analyse du document"
                 >
-                  <h3>Analyse</h3>
+                  <div className="analysis-heading">
+                    <h3 tabIndex={-1} ref={analysisHeading}>Analyse IA</h3>
+                    <button type="button" className="btn btn-secondary btn-sm"
+                      onClick={() => focusDetailHeading(reviewHeading.current)}>
+                      Revoir les suggestions
+                    </button>
+                  </div>
 
                   {analysisLoading ? (
                     <p className="loading-state" role="status">

@@ -16,6 +16,9 @@ const shapes = {
   alert: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5m0 4h.01" /></>,
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></>,
   verify: <path d="M8 12l3 3 5-6m-4-6 8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6z" />,
+  menu: <path d="M4 6h16M4 12h16M4 18h16" />,
+  'chevron-left': <path d="m14 6-6 6 6 6" />,
+  'chevron-right': <path d="m10 6 6 6-6 6" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof shapes;

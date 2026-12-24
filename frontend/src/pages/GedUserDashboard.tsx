@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { WorkspaceHeader } from '../components/WorkspaceHeader';
+import { WorkspaceHeader, WorkspacePageHeader } from '../components/WorkspaceHeader';
+import { EmptyState, PageHeader } from '../components/ui';
 import { DashboardLink } from '../components/DashboardLink';
 import { StatsPanel } from '../components/StatsPanel';
 import { apiClient, ApiError } from '../api/client';
@@ -45,11 +46,13 @@ export function GedUserDashboard() {
 
   return (
     <div className="ged-dashboard">
-      <WorkspaceHeader title="Espace Documents" />
+      <WorkspaceHeader />
       <main className="dashboard-content">
+        <WorkspacePageHeader title="Espace Documents" />
+        {!hasPermission('documents:read') && <EmptyState>Vous n’avez pas accès aux documents.</EmptyState>}
         {hasPermission('documents:read') && (
           <section className="workspace-section" aria-labelledby="stats-title">
-            <h2 id="stats-title">Mes documents en chiffres</h2>
+            <PageHeader id="stats-title" title="Mes documents en chiffres" />
             <StatsPanel
               stats={stats}
               loading={statsLoading}
