@@ -17,6 +17,7 @@ from app.modules.categories.schema import (
     PaginatedCategories,
 )
 from app.modules.categories.service import CategoryService
+from app.modules.documents.exceptions import DocumentValidationConflictError
 from app.modules.permissions.dependencies import require_permission
 from app.modules.permissions.service import has_permission
 from app.modules.users.model import User
@@ -34,7 +35,7 @@ def handle_category_error(e: Exception) -> HTTPException:
         return HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(e)
         )
-    if isinstance(e, (CategoryAlreadyExistsError, DuplicateKeyError)):
+    if isinstance(e, (CategoryAlreadyExistsError, DuplicateKeyError, DocumentValidationConflictError)):
         return HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail=str(e)
         )

@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.database import get_database
 from app.modules.documents.history import HistoryService
 from app.modules.analysis.worker import WORKER_COUNT, run_worker
+from app.modules.categories.reassessment import run_reassessment
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ async def lifespan(app: FastAPI):
         )
     stop = asyncio.Event()
     workers = [asyncio.create_task(run_worker(stop)) for _ in range(WORKER_COUNT)]
+    workers.append(asyncio.create_task(run_reassessment(stop)))
     try:
         yield
     finally:

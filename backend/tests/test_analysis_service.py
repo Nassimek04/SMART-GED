@@ -172,6 +172,7 @@ def seed_categories(env):
     # list -> collection.find (curseur iterable).
     env.cats.find.return_value = [FACTURE_ROW]
     env.cats.find_one.return_value = FACTURE_ROW
+    env.cats.find_one_and_update.side_effect = lambda *args, **kwargs: env.cats.find_one.return_value
 
 
 def simulate_analysis_store(env, base=None):
@@ -658,6 +659,7 @@ class TestApplySuggestion:
         seed_version(env)
         inactive = dict(FACTURE_ROW, actif=False)
         env.cats.find_one.return_value = inactive
+        env.cats.find_one_and_update.return_value = inactive
         seed_analysis(
             env, suggested_metadata={"numero_facture": "FAC-1"}
         )

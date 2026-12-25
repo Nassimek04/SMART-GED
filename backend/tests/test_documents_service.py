@@ -1296,7 +1296,7 @@ class TestVerificationCorrection:
     def test_corriger_success_records_history_with_auth_user(self, env):
         self._cat_doc(env, {})
         r = DocumentService().corriger_champ_obligatoire(VALID_ID, "numero", "F-42", corrected_by="user-1")
-        assert r.success and r.changed and r.previous_value is None and r.statut_verification == "non_verifie"
+        assert r.success and r.changed and r.previous_value is None and r.statut_verification == "complet"
         track = env.db["document_verification_tracks"].insert_one.call_args.args[0]
         assert track["changed_by"] == "user-1" and track["new_value"] == "F-42" and track["field_name"] == "numero"
         sets = next(c.args[1]["$set"] for c in env.docs.update_one.call_args_list if "$set" in c.args[1])
@@ -1353,5 +1353,5 @@ class TestVerificationCorrection:
         s = DocumentService()
         assert s.verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False).statut_verification == "complet"
         s.corriger_champ_obligatoire(VALID_ID, "numero", "F-99", corrected_by="user-1")
-        assert s.get_verification_status(VALID_ID, viewer_id="user-1").statut_verification == "non_verifie"
+        assert s.get_verification_status(VALID_ID, viewer_id="user-1").statut_verification == "complet"
         assert s.verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False).statut_verification == "complet"

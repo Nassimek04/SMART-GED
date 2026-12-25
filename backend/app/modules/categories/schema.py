@@ -178,6 +178,8 @@ class CategoryResponse(BaseModel):
     icone: Optional[str] = None
     champs: list[CategoryFieldResponse] = []
     actif: bool
+    revision: int = 0
+    pending_revision: Optional[int] = None
     date_creation: datetime
     date_modification: datetime
     created_by: Optional[str] = None

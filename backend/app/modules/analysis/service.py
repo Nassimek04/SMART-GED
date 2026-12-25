@@ -10,6 +10,7 @@ L'analyse ne modifie JAMAIS le document, ses versions ni GridFS : seul
 
 import logging
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -48,6 +49,7 @@ from app.modules.analysis.model import (
 )
 from app.modules.analysis.schema import ApplySuggestionRequest, FieldDecisionRequest
 from app.modules.categories.dao import CategoryDAO
+from app.modules.categories.barrier import CategoryBarrier, revision
 from app.modules.categories.model import Category
 from app.modules.documents.dao import DocumentDAO, DocumentVersionDAO
 from app.modules.documents.exceptions import (
@@ -569,6 +571,14 @@ class AnalysisService:
             "langue_detectee": langue,
             "predicted_category_id": classification.predicted_category_id,
             "predicted_category_name": classification.predicted_category_name,
+            "category_binding": {
+                "category_id": document.get("category_id"),
+                "assignment_id": document.get("category_assignment_id"),
+                "revisions": {
+                    str(category.id): category.revision for category in categories
+                    if category.id in (document.get("category_id"), classification.predicted_category_id)
+                },
+            },
             "classification_confidence": round(classification.confidence, 4),
             "classification_candidates": [
                 {
@@ -730,6 +740,31 @@ class AnalysisService:
                 "Rechargez l'analyse courante avant de décider."
             )
 
+        with self._suggestion_permits(document, analysis) as categories:
+            return self._apply_suggestion(
+                document_id, current_user, options, document, analysis, version_number, categories,
+            )
+
+    @contextmanager
+    def _suggestion_permits(self, document, analysis):
+        current = document.get("category_id")
+        with CategoryBarrier(self.db).decision(document, [current, analysis.predicted_category_id]) as categories:
+            binding = analysis.category_binding
+            if binding is None:
+                stale = document.get("category_assignment_id") or any(revision(row) for row in categories.values())
+            else:
+                stale = (
+                    binding["category_id"] != current
+                    or binding["assignment_id"] != document.get("category_assignment_id")
+                    or any(binding["revisions"].get(key) != revision(row) for key, row in categories.items())
+                )
+            if stale:
+                raise AnalysisStaleSuggestionError(
+                    "Suggestion périmée : relancez l’analyse pour la catégorie actuelle."
+                )
+            yield categories
+
+    def _apply_suggestion(self, document_id, current_user, options, document, analysis, version_number, categories):
         updates: dict[str, Any] = {}
 
         if options.apply_category and analysis.predicted_category_id:
@@ -833,6 +868,12 @@ class AnalysisService:
                 )
 
         updates["date_modification"] = datetime.now(timezone.utc)
+        category = categories.get(str(final_category_id))
+        updates.update(DocumentService().reassessment_fields(
+            {**document, **updates}, Category.from_mongo(category) if category else None,
+        ))
+        if updates.get("category_id", document.get("category_id")) != document.get("category_id"):
+            updates.update({"category_assignment_id": uuid.uuid4().hex, "assessed_category_revision": None})
         if run_id_to_apply:
             # CAS révision : la révision lue au chargement doit toujours
             # être celle du document — sinon une correction manuelle
@@ -866,9 +907,14 @@ class AnalysisService:
                     "Rechargez l'analyse courante avant de décider."
                 )
         else:
-            updated = self.document_dao.update(document_id, updates)
+            updated = self.document_dao.update_if_run(
+                document_id, updates, None,
+                expected_revision=int(document.get("metadata_revision") or 0),
+            )
             if updated is None:
-                raise DocumentNotFoundError("Document introuvable.")
+                raise AnalysisStaleSuggestionError(
+                    "Suggestion périmée : rechargez le document avant de décider."
+                )
 
         applied_changes = {
             key: {"previous": document.get(key), "new": value}
@@ -1021,6 +1067,14 @@ class AnalysisService:
         )
         self._ensure_not_definitively_validated(document)
 
+        with self._suggestion_permits(document, analysis) as categories:
+            category = categories.get(str(document.get("category_id")))
+            return self._accept_field(
+                document_id, current_user, field, options, document, version_number, analysis, suggested,
+                Category.from_mongo(category) if category else None,
+            )
+
+    def _accept_field(self, document_id, current_user, field, options, document, version_number, analysis, suggested, category):
         current_metadata = dict(document.get("metadata") or {})
         previous_value = current_metadata.get(field)
         new_metadata = dict(current_metadata)
@@ -1045,11 +1099,16 @@ class AnalysisService:
             if options.expected_metadata_revision is not None
             else int(document.get("metadata_revision") or 0)
         )
+        if expected_revision != int(document.get("metadata_revision") or 0):
+            raise AnalysisStaleSuggestionError("Métadonnées modifiées entre-temps : rechargez le document.")
         updated = self.document_dao.update_metadata_if_current(
             document_id,
             new_metadata,
             run_id=analysis.analysis_run_id,
             expected_revision=expected_revision,
+            review_fields=DocumentService().reassessment_fields(
+                {**document, "metadata": new_metadata}, category,
+            ),
         )
         if updated is None:
             raise AnalysisStaleSuggestionError(

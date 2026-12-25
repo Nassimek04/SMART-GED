@@ -6,6 +6,7 @@ from typing import Optional
 from pymongo.errors import DuplicateKeyError
 
 from app.core.database import get_database
+from app.modules.categories.barrier import CategoryBarrier
 from app.modules.categories.dao import CategoryDAO
 from app.modules.categories.exceptions import (
     CategoryAlreadyExistsError,
@@ -22,6 +23,7 @@ from app.modules.categories.schema import (
     CategoryUpdate,
     PaginatedCategories,
 )
+from app.modules.documents.exceptions import DocumentValidationConflictError
 
 
 class CategoryService:
@@ -61,6 +63,8 @@ class CategoryService:
                 for f in category.champs
             ],
             actif=category.actif,
+            revision=category.revision,
+            pending_revision=category.pending_revision,
             date_creation=category.date_creation,
             date_modification=category.date_modification,
             created_by=category.created_by,
@@ -206,10 +210,21 @@ class CategoryService:
         if updated_by is not None:
             fields["updated_by"] = updated_by
 
-        updated = self.category_dao.update(category_id, fields)
+        def requirements(champs):
+            return {
+                field["nom"]: (field["type"], bool(field.get("requis")),
+                               frozenset(field.get("options") or []))
+                for field in champs
+            }
+
+        changed = (
+            ("champs" in fields and requirements(fields["champs"]) != requirements(doc.get("champs") or []))
+            or ("actif" in fields and fields["actif"] != doc.get("actif", True))
+        )
+        updated = CategoryBarrier(self.db).begin(doc, fields, changed)
         if not updated:
-            raise CategoryNotFoundError(
-                f"Catégorie {category_id} introuvable."
+            raise DocumentValidationConflictError(
+                "Une modification de cette catégorie est déjà en cours."
             )
         return self._to_response(Category.from_mongo(updated))
 
@@ -220,6 +235,10 @@ class CategoryService:
             raise CategoryNotFoundError(
                 f"Catégorie {category_id} introuvable."
             )
-        self.category_dao.soft_delete(
-            category_id, datetime.now(timezone.utc)
-        )
+        if not CategoryBarrier(self.db).begin(
+            doc, {"actif": False, "date_modification": datetime.now(timezone.utc)},
+            doc.get("actif", True),
+        ):
+            raise DocumentValidationConflictError(
+                "Une modification de cette catégorie est déjà en cours."
+            )

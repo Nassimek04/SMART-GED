@@ -516,7 +516,7 @@ class DocumentDAO:
         self,
         document_id: Any,
         fields: dict[str, Any],
-        run_id: str,
+        run_id: Optional[str],
         expected_revision: Optional[int] = None,
         claim_token: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
@@ -560,6 +560,7 @@ class DocumentDAO:
         run_id: Optional[str] = None,
         expected_revision: Optional[int] = None,
         claim_token: Optional[str] = None,
+        review_fields: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Écriture metadata conditionnée (acceptation par champ).
 
@@ -591,6 +592,7 @@ class DocumentDAO:
             {
                 "$set": {
                     "metadata": metadata,
+                    **(review_fields or {}),
                     "date_modification": datetime.now(timezone.utc),
                 },
                 "$inc": {"metadata_revision": 1},
