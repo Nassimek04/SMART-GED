@@ -85,6 +85,8 @@ class Category:
     date_modification: datetime
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
+    revision: int = 0
+    pending_revision: Optional[int] = None
 
     @classmethod
     def from_mongo(cls, doc: Optional[dict[str, Any]]) -> Optional["Category"]:
@@ -102,6 +104,8 @@ class Category:
                 CategoryField.from_dict(c) for c in doc.get("champs") or []
             ],
             actif=bool(doc.get("actif", True)),
+            revision=int(doc.get("revision") or 0),
+            pending_revision=(doc.get("pending_revision") or {}).get("revision"),
             date_creation=doc.get("date_creation"),
             date_modification=doc.get("date_modification"),
             created_by=doc.get("created_by"),

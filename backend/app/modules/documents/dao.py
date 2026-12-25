@@ -246,9 +246,11 @@ def current_file_lookup() -> dict[str, Any]:
     }
 
 
-def current_analysis_lookup() -> dict[str, Any]:
-    """``$lookup`` de l'analyse de la version courante (0 ou 1)."""
-    return {
+def current_analysis_lookup() -> list[dict[str, Any]]:
+    """Analyse historique ou résultat automatique publié pour la version courante."""
+    from app.modules.analysis.processing import RESULTS_COLLECTION
+
+    return [{
         "$lookup": {
             "from": ANALYSES_COLLECTION,
             "let": {"doc_id": "$_id", "doc_version": "$current_version"},
@@ -268,7 +270,32 @@ def current_analysis_lookup() -> dict[str, Any]:
             ],
             "as": "analyse",
         }
-    }
+    }, {
+        "$lookup": {
+            "from": RESULTS_COLLECTION,
+            "let": {"result_id": "$processing.result_id"},
+            "pipeline": [
+                {"$match": {"$expr": {"$eq": ["$_id", "$$result_id"]}}},
+                {"$project": {
+                    "_id": 0, "statut": 1, "texte_extrait": 1,
+                    "resume": 1, "mots_cles": 1, "entites": 1,
+                }},
+            ],
+            "as": "_published_analysis",
+        }
+    }, {
+        "$set": {
+            "analyse": {"$cond": [
+                {"$eq": ["$processing.version", "$current_version"]},
+                {"$cond": [
+                    {"$gt": [{"$size": "$_published_analysis"}, 0]},
+                    "$_published_analysis",
+                    [{"statut": "$processing.state"}],
+                ]},
+                "$analyse",
+            ]},
+        }
+    }, {"$unset": "_published_analysis"}]
 
 
 class DocumentDAO:
@@ -392,7 +419,7 @@ class DocumentDAO:
         """
         pipeline: list[dict[str, Any]] = [{"$match": dict(base_filter or {})}]
         pipeline.append(current_file_lookup())
-        pipeline.append(current_analysis_lookup())
+        pipeline.extend(current_analysis_lookup())
         if statut_analyse:
             pipeline.append({"$match": {"analyse.statut": statut_analyse}})
 
@@ -454,6 +481,8 @@ class DocumentDAO:
         document_id: Any,
         fields: dict[str, Any],
         extra_filter: Optional[dict[str, Any]] = None,
+        *,
+        increment: Optional[dict[str, int]] = None,
     ) -> Optional[dict[str, Any]]:
         """Écriture atomique conditionnée à l'absence de pending history.
 
@@ -475,7 +504,10 @@ class DocumentDAO:
         }
         if extra_filter:
             query.update(extra_filter)
-        result = self.collection.update_one(query, {"$set": fields})
+        update = {"$set": fields}
+        if increment:
+            update["$inc"] = increment
+        result = self.collection.update_one(query, update)
         if getattr(result, "matched_count", 1) == 0:
             return None
         return self.collection.find_one({"_id": oid})
@@ -484,7 +516,7 @@ class DocumentDAO:
         self,
         document_id: Any,
         fields: dict[str, Any],
-        run_id: str,
+        run_id: Optional[str],
         expected_revision: Optional[int] = None,
         claim_token: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
@@ -528,6 +560,7 @@ class DocumentDAO:
         run_id: Optional[str] = None,
         expected_revision: Optional[int] = None,
         claim_token: Optional[str] = None,
+        review_fields: Optional[dict[str, Any]] = None,
     ) -> Optional[dict[str, Any]]:
         """Écriture metadata conditionnée (acceptation par champ).
 
@@ -559,6 +592,7 @@ class DocumentDAO:
             {
                 "$set": {
                     "metadata": metadata,
+                    **(review_fields or {}),
                     "date_modification": datetime.now(timezone.utc),
                 },
                 "$inc": {"metadata_revision": 1},

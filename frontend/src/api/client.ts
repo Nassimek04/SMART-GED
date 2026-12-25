@@ -462,12 +462,16 @@ class ApiClient {
   /** Lance ou relance l'analyse (OCR + NLP) de la version courante. */
   async runDocumentAnalysis(
     documentId: string,
-    version?: number
+    version?: number,
+    idempotencyKey?: string
   ): Promise<DocumentAnalysis> {
     return this.request<DocumentAnalysis>(
       `/documents/${documentId}/analysis`,
       {
         method: 'POST',
+        headers: idempotencyKey
+          ? { 'Idempotency-Key': idempotencyKey }
+          : undefined,
         body: JSON.stringify(
           version !== undefined ? { version } : {}
         ),

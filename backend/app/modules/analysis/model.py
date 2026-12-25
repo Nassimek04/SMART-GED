@@ -111,6 +111,7 @@ class DocumentAnalysis:
     analysis_run_id: Optional[str] = None
     suggestion_sources: dict[str, Any] = field(default_factory=dict)
     disagreements: list[dict[str, Any]] = field(default_factory=list)
+    category_binding: Optional[dict[str, Any]] = None
 
     @classmethod
     def from_mongo(
@@ -135,6 +136,7 @@ class DocumentAnalysis:
             text_length=int(doc.get("text_length", 0)),
             langue_detectee=doc.get("langue_detectee", LANGUE_UNKNOWN),
             predicted_category_id=doc.get("predicted_category_id"),
+            category_binding=doc.get("category_binding"),
             predicted_category_name=doc.get("predicted_category_name"),
             classification_confidence=float(
                 doc.get("classification_confidence", 0.0)

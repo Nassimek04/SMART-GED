@@ -46,6 +46,9 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
 
   useEffect(() => { if (analysis !== undefined) setCurrentAnalysis(analysis); }, [analysis]);
   useEffect(() => { setDocRevision(document.metadata_revision); }, [document.id, document.metadata_revision]);
+  // Keep confirmed metadata in sync with the parent document (e.g. after a
+  // whole-suggestion application) — the form merges per dirty field.
+  useEffect(() => { setBaseMetadata(document.metadata); }, [document.id, document.metadata, document.metadata_revision]);
 
   const load = useCallback(async (preserve = false) => {
     setLoading(true); setApiErr(null);

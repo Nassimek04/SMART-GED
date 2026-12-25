@@ -751,7 +751,7 @@ describe('DocumentsPage', () => {
     );
 
     await waitFor(() => {
-      expect(apiClient.runDocumentAnalysis).toHaveBeenCalledWith('doc-1');
+      expect(apiClient.runDocumentAnalysis).toHaveBeenCalledWith('doc-1', undefined, expect.any(String));
     });
     await waitFor(() => {
       expect(within(dialog).getByText('Terminée')).toBeInTheDocument();
@@ -903,7 +903,7 @@ describe('DocumentsPage', () => {
     ).toHaveTextContent(
       'Une analyse est déjà en cours pour cette version.'
     );
-    expect(apiClient.runDocumentAnalysis).toHaveBeenCalledWith('doc-1');
+    expect(apiClient.runDocumentAnalysis).toHaveBeenCalledWith('doc-1', undefined, expect.any(String));
   });
 
   test('should apply the suggestion and reload the document', async () => {

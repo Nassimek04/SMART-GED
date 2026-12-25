@@ -424,6 +424,7 @@ def seed_categories(env):
     }
     env.cats.find.return_value = [row]
     env.cats.find_one.return_value = row
+    env.cats.find_one_and_update.return_value = row
     return row
 
 

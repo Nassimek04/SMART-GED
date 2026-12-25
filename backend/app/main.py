@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -6,6 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.core.database import get_database
 from app.modules.documents.history import HistoryService
+from app.modules.analysis.worker import WORKER_COUNT, run_worker
+from app.modules.categories.reassessment import run_reassessment
 
 logger = logging.getLogger(__name__)
 
@@ -19,12 +22,22 @@ async def lifespan(app: FastAPI):
     toucher du document concerné.
     """
     try:
-        HistoryService(get_database()).reconcile_all_pending()
+        def reconcile():
+            HistoryService(get_database()).reconcile_all_pending()
+
+        await asyncio.to_thread(reconcile)
     except Exception:
         logger.warning(
             "Réconciliation history au démarrage impossible.", exc_info=True
         )
-    yield
+    stop = asyncio.Event()
+    workers = [asyncio.create_task(run_worker(stop)) for _ in range(WORKER_COUNT)]
+    workers.append(asyncio.create_task(run_reassessment(stop)))
+    try:
+        yield
+    finally:
+        stop.set()
+        await asyncio.gather(*workers)
 from app.modules.auth.router import router as auth_router
 from app.modules.users.router import router as users_router
 from app.modules.comptes.router import router as comptes_router

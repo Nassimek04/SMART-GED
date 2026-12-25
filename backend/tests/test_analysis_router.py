@@ -181,6 +181,9 @@ class FakeDB:
             collection.find_one.side_effect = self._find_version
         elif name == "categories":
             collection.find.side_effect = lambda *a, **k: list(self.categories)
+            collection.find_one_and_update.side_effect = (
+                lambda *a, **k: self.categories[0] if self.categories else None
+            )
             collection.find_one.side_effect = (
                 lambda *a, **k: self.categories[0] if self.categories else None
             )

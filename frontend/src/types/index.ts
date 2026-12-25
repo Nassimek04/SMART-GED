@@ -179,6 +179,14 @@ export interface DocumentVersion {
 
 export type ValidationStatus = 'pending' | 'validated' | 'rejected';
 
+export type LifecycleStatus =
+  | 'IMPORTE'
+  | 'EN_COURS_TRAITEMENT'
+  | 'A_VERIFIER'
+  | 'INCOMPLET'
+  | 'VALIDE'
+  | 'ERREUR_TRAITEMENT';
+
 /** Nom choisi pour éviter la collision avec le type DOM `Document`. */
 export interface GedDocument {
   id: string;
@@ -194,6 +202,7 @@ export interface GedDocument {
   // Validation définitive (Member 2) : les anciens documents sans champ
   // sont exposés par le backend comme « pending ».
   validation_status?: ValidationStatus | string | null;
+  lifecycle_status?: LifecycleStatus;
   validated_by?: string | null;
   validated_at?: string | null;
   rejection_reason?: string | null;
@@ -369,6 +378,7 @@ export interface DashboardStatsResponse {
   par_categorie: CategoryCount[];
   par_statut_validation: Record<string, number>;
   par_statut_analyse: Record<string, number>;
+  par_cycle_de_vie?: Record<string, number>;
   documents_sans_analyse: number;
   taille_totale_octets: number;
   documents_recents: RecentDocument[];

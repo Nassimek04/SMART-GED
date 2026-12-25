@@ -699,8 +699,8 @@ def validate_document(
 
     - **Permission** : ``documents:validate`` (ADMIN sur tout ; GED_USER
       sur SES documents — un document d'autrui répond 404).
-    - **Gardes** : vérification Member 1 non terminée → **409** ; champs
-      obligatoires invalides → **422** ; document supprimé → **409**.
+    - **Gardes** : vérification non terminée ou document supprimé → **409** ;
+      catégorie absente ou champs obligatoires invalides → **422**.
     - **Idempotent** : revalider ne crée aucun doublon d'historique
       (``changed=false``).
     """

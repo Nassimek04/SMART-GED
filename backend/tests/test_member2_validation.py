@@ -184,7 +184,8 @@ def validate(env, viewer="ged-001", admin=False, actor=None):
 
 class TestValidate:
     def test_validate_pending_document(self, env):
-        base = seed_doc(env)
+        seed_category(env)
+        base = seed_doc(env, category_id=CAT_ID)
         simulate_mongo_update(env, base)
 
         result = validate(env)
@@ -200,6 +201,11 @@ class TestValidate:
         assert sets[0]["validated_by"] == "ged-001"
         assert sets[0]["validated_at"] is not None
         assert "_pending_history_event" in sets[0]
+        validation_query = env.docs.update_one.call_args_list[0].args[0]
+        assert validation_query["category_id"] == CAT_ID
+        assert validation_query["statut"] == "actif"
+        assert validation_query["statut_verification"] == "complet"
+        assert validation_query["current_version"] == 1
         events = inserted_events(env)
         assert len(events) == 1
         assert events[0]["action"] == "validated"
@@ -210,8 +216,10 @@ class TestValidate:
         assert events[0]["extras"]["resultat"] == "validated"
 
     def test_validate_clears_previous_rejection(self, env):
+        seed_category(env)
         base = seed_doc(
             env,
+            category_id=CAT_ID,
             validation_status="rejected",
             validated_by="admin-001",
             rejection_reason="Montant incohérent",
@@ -229,7 +237,8 @@ class TestValidate:
     def test_double_validation_is_idempotent_without_duplicate_event(
         self, env
     ):
-        base = seed_doc(env)
+        seed_category(env)
+        base = seed_doc(env, category_id=CAT_ID)
         simulate_mongo_update(env, base)
         service = DocumentService()
 
@@ -265,7 +274,8 @@ class TestValidate:
         env.events.insert_one.assert_not_called()
 
     def test_legacy_document_without_validation_status(self, env):
-        base = seed_doc(env)
+        seed_category(env)
+        base = seed_doc(env, category_id=CAT_ID)
         del base["validation_status"]
         del base["validated_by"]
         del base["validated_at"]
@@ -413,7 +423,8 @@ class TestReopen:
         env.events.insert_one.assert_not_called()
 
     def test_full_cycle_validate_reopen_reject(self, env):
-        base = seed_doc(env)
+        seed_category(env)
+        base = seed_doc(env, category_id=CAT_ID)
         simulate_mongo_update(env, base)
         service = DocumentService()
 
@@ -441,6 +452,15 @@ class TestReopen:
 # ---------------------------------------------------------------------------
 
 class TestValidationGuards:
+    def test_validation_requires_category_even_after_completed_review(self, env):
+        seed_doc(env, category_id=None, statut_verification="complet")
+
+        with pytest.raises(DocumentValidationError, match="Attribuez une catégorie"):
+            validate(env)
+
+        env.docs.update_one.assert_not_called()
+        env.events.insert_one.assert_not_called()
+
     @pytest.mark.parametrize(
         "statut_verification", ["non_verifie", "en_cours", "incomplet"]
     )
@@ -572,7 +592,8 @@ class TestValidationIsolation:
             )
 
     def test_admin_can_validate_any_document(self, env):
-        base = seed_doc(env, owner_id="ged-999")
+        seed_category(env)
+        base = seed_doc(env, owner_id="ged-999", category_id=CAT_ID)
         simulate_mongo_update(env, base)
 
         result = validate(

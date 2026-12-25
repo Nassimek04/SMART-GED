@@ -270,7 +270,9 @@ class TestUpdateCategory:
     def test_updates_provided_fields_only(self, db_and_collection):
         _, collection = db_and_collection
         collection.find_one.return_value = make_doc()
-        collection.update_one.return_value = MagicMock(matched_count=1)
+        collection.find_one_and_update.side_effect = (
+            lambda query, update, **kwargs: {**make_doc(), **update["$set"]}
+        )
 
         service = CategoryService()
         service.update_category(
@@ -279,8 +281,8 @@ class TestUpdateCategory:
             updated_by="admin-1",
         )
 
-        set_fields = collection.update_one.call_args.args[1]["$set"]
-        assert set_fields["actif"] is False
+        set_fields = collection.find_one_and_update.call_args.args[1]["$set"]
+        assert set_fields["pending_revision"]["fields"]["actif"] is False
         assert "nom" not in set_fields
         assert "description" not in set_fields
         assert isinstance(set_fields["date_modification"], datetime)
@@ -299,7 +301,7 @@ class TestUpdateCategory:
                 VALID_ID, CategoryUpdate(nom="Contrat")
             )
 
-        collection.update_one.assert_not_called()
+        collection.find_one_and_update.assert_not_called()
 
     def test_renaming_to_own_name_is_allowed(self, db_and_collection):
         _, collection = db_and_collection
@@ -308,7 +310,9 @@ class TestUpdateCategory:
             make_doc(),  # find_by_nom_normalise (même document)
             make_doc(nom="Facture v2"),  # find_one après update
         ]
-        collection.update_one.return_value = MagicMock(matched_count=1)
+        collection.find_one_and_update.side_effect = (
+            lambda query, update, **kwargs: {**make_doc(), **update["$set"]}
+        )
 
         service = CategoryService()
         response = service.update_category(
@@ -316,13 +320,15 @@ class TestUpdateCategory:
         )
 
         assert response.nom == "Facture v2"
-        set_fields = collection.update_one.call_args.args[1]["$set"]
+        set_fields = collection.find_one_and_update.call_args.args[1]["$set"]
         assert set_fields["nom_normalise"] == "facture v2"
 
     def test_updates_champs(self, db_and_collection):
         _, collection = db_and_collection
         collection.find_one.return_value = make_doc()
-        collection.update_one.return_value = MagicMock(matched_count=1)
+        collection.find_one_and_update.side_effect = (
+            lambda query, update, **kwargs: {**make_doc(), **update["$set"]}
+        )
 
         service = CategoryService()
         service.update_category(
@@ -339,8 +345,8 @@ class TestUpdateCategory:
             ),
         )
 
-        set_fields = collection.update_one.call_args.args[1]["$set"]
-        assert set_fields["champs"] == [
+        set_fields = collection.find_one_and_update.call_args.args[1]["$set"]
+        assert set_fields["pending_revision"]["fields"]["champs"] == [
             {
                 "nom": "date_rapport",
                 "libelle": "Date du rapport",
@@ -364,10 +370,10 @@ class TestSoftDelete:
     def test_soft_delete_keeps_document(self, db_and_collection):
         _, collection = db_and_collection
         collection.find_one.return_value = make_doc(
-            actif=False,
+            actif=True,
             date_modification=datetime.now(timezone.utc),
         )
-        collection.update_one.return_value = MagicMock(matched_count=1)
+        collection.find_one_and_update.return_value = make_doc()
 
         service = CategoryService()
         service.soft_delete_category(VALID_ID)
@@ -375,7 +381,7 @@ class TestSoftDelete:
         # Le document n'est jamais supprimé : uniquement actif=False
         collection.delete_one.assert_not_called()
         collection.delete_many.assert_not_called()
-        call_args = collection.update_one.call_args
-        assert call_args.args[0] == {"_id": ObjectId(VALID_ID)}
-        assert call_args.args[1]["$set"]["actif"] is False
+        call_args = collection.find_one_and_update.call_args
+        assert call_args.args[0]["_id"] == ObjectId(VALID_ID)
+        assert call_args.args[1]["$set"]["pending_revision"]["fields"]["actif"] is False
         assert isinstance(call_args.args[1]["$set"]["date_modification"], datetime)

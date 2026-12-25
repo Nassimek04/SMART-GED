@@ -17,6 +17,12 @@ import { VerificationPanel } from '../components/VerificationPanel';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { WorkspaceHeader } from '../components/WorkspaceHeader';
+import {
+  LifecycleBadge,
+  isProcessingLifecycle,
+  lifecycleOf,
+  mergeDocumentRefresh,
+} from '../components/LifecycleStatus';
 import { formatHistoryValue, historyActionLabel } from '../utils/history';
 import type {
   AnalysisStatus,
@@ -342,10 +348,22 @@ export function DocumentsPage() {
   const [analysisTextExpanded, setAnalysisTextExpanded] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+  const analysisKeysRef = useRef<Map<string, string>>(new Map());
+  const prevDetailLifecycleRef = useRef<string | null>(null);
+  const [iaQueues, setIaQueues] = useState<{
+    attente: SearchDocument[];
+    enCours: SearchDocument[];
+    aVerifier: SearchDocument[];
+    incomplets: SearchDocument[];
+    echecs: SearchDocument[];
+  }>({ attente: [], enCours: [], aVerifier: [], incomplets: [], echecs: [] });
 
-  const loadDocuments = useCallback(async () => {
-    setLoading(true);
-    setError(null);
+  const loadDocuments = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const [sort, order] = sortFilter === 'titre_asc' || sortFilter === 'titre_desc'
         ? ['titre', sortFilter.endsWith('_asc') ? 'asc' : 'desc']
@@ -369,11 +387,12 @@ export function DocumentsPage() {
       setDocuments(data.items);
       setTotal(data.total);
     } catch (err) {
+      if (opts?.silent) return;
       const message = errorMessage(err, 'Erreur lors du chargement');
       setError(message);
       showToast('error', message);
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
   }, [
     page,
@@ -513,11 +532,13 @@ export function DocumentsPage() {
   // Analyse (Sprint 4)
   // -----------------------------------------------------------------------
   const loadAnalysis = useCallback(
-    async (docId: string) => {
-      setAnalysisLoading(true);
-      setAnalysis(null);
-      setAnalysisError(null);
-      setAnalysisTextExpanded(false);
+    async (docId: string, opts?: { silent?: boolean }) => {
+      if (!opts?.silent) {
+        setAnalysisLoading(true);
+        setAnalysis(null);
+        setAnalysisError(null);
+        setAnalysisTextExpanded(false);
+      }
       try {
         const data = await apiClient.getDocumentAnalysis(docId);
         setAnalysis(data ?? null);
@@ -525,7 +546,7 @@ export function DocumentsPage() {
         if (err instanceof ApiError && err.status === 404) {
           // Pas d'analyse : état « non analysé », pas une erreur.
           setAnalysis(null);
-        } else {
+        } else if (!opts?.silent) {
           const message = errorMessage(
             err,
             "Erreur lors du chargement de l'analyse"
@@ -534,7 +555,7 @@ export function DocumentsPage() {
           showToast('error', message);
         }
       } finally {
-        setAnalysisLoading(false);
+        if (!opts?.silent) setAnalysisLoading(false);
       }
     },
     [showToast]
@@ -586,13 +607,98 @@ export function DocumentsPage() {
     try {
       const fresh = await apiClient.getDocument(docId);
       setDetail(prev =>
-        prev && prev.doc.id === docId ? { ...prev, doc: fresh } : prev
+        prev && prev.doc.id === docId
+          ? { ...prev, doc: mergeDocumentRefresh(prev.doc, fresh) }
+          : prev
       );
       return fresh;
     } catch {
       return null;
     }
   }, []);
+
+  // Rafraîchissement borné tant qu'un traitement automatique est en cours.
+  const hasProcessingInList = documents.some(doc =>
+    isProcessingLifecycle(lifecycleOf(doc)),
+  );
+  useEffect(() => {
+    if (!hasProcessingInList) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void loadDocuments({ silent: true });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasProcessingInList, loadDocuments]);
+
+  const detailLifecycle = detail ? lifecycleOf(detail.doc) : null;
+  const detailNeedsPolling = Boolean(
+    detail &&
+      (detail.doc.lifecycle_status
+        ? isProcessingLifecycle(detail.doc.lifecycle_status)
+        : analysis?.statut === 'pending' || analysis?.statut === 'processing'),
+  );
+  useEffect(() => {
+    if (!detail || !detailNeedsPolling) return;
+    const docId = detail.doc.id;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void refreshDetail(docId);
+      void loadAnalysis(docId, { silent: true });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [detail?.doc.id, detailNeedsPolling, refreshDetail, loadAnalysis]);
+
+  useEffect(() => {
+    const prev = prevDetailLifecycleRef.current;
+    if (
+      detail &&
+      prev &&
+      isProcessingLifecycle(prev as never) &&
+      detailLifecycle &&
+      !isProcessingLifecycle(detailLifecycle)
+    ) {
+      showToast('success', 'Analyse terminée');
+      void loadDocuments({ silent: true });
+    }
+    prevDetailLifecycleRef.current = detailLifecycle;
+  }, [detail?.doc.id, detailLifecycle, loadDocuments, showToast]);
+
+  const loadIaQueues = useCallback(async () => {
+    try {
+      const [attente, enCours, terminees, partielles, echecs] =
+        await Promise.all([
+          apiClient.searchDocuments(1, 6, { statut_analyse: 'pending' }),
+          apiClient.searchDocuments(1, 6, { statut_analyse: 'processing' }),
+          apiClient.searchDocuments(1, 6, { statut_analyse: 'completed' }),
+          apiClient.searchDocuments(1, 6, { statut_analyse: 'partial' }),
+          apiClient.searchDocuments(1, 6, { statut_analyse: 'failed' }),
+        ]);
+      const aVerifier = [...terminees.items, ...partielles.items].filter(
+        doc => lifecycleOf(doc) === 'A_VERIFIER',
+      );
+      const incomplets = [...terminees.items, ...partielles.items].filter(
+        doc => lifecycleOf(doc) === 'INCOMPLET',
+      );
+      setIaQueues({
+        attente: attente.items.filter(doc => lifecycleOf(doc) === 'IMPORTE'),
+        enCours: enCours.items,
+        aVerifier,
+        incomplets,
+        echecs: echecs.items,
+      });
+    } catch {
+      // Aperçu non bloquant : la liste principale reste la source de vérité.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!aiView || !canRead) return;
+    void loadIaQueues();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadIaQueues();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [aiView, canRead, loadIaQueues]);
 
   const loadVersions = useCallback(async (docId: string) => {
     setVersionsLoading(true);
@@ -661,8 +767,23 @@ export function DocumentsPage() {
     if (!detail) return;
     setAnalysisRunning(true);
     setAnalysisError(null);
+    const keyId = `${detail.doc.id}:${detail.doc.current_version ?? 'current'}`;
+    let idempotencyKey = analysisKeysRef.current.get(keyId);
+    if (!idempotencyKey) {
+      idempotencyKey = globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      analysisKeysRef.current.set(keyId, idempotencyKey);
+    }
     try {
-      const result = await apiClient.runDocumentAnalysis(detail.doc.id);
+      const result = await apiClient.runDocumentAnalysis(
+        detail.doc.id,
+        undefined,
+        idempotencyKey,
+      );
+      if (result && ['completed', 'partial', 'failed'].includes(result.statut)) {
+        analysisKeysRef.current.delete(keyId);
+      }
       setAnalysis(result ?? null);
       if (!result) return;
       if (result.statut === 'failed') {
@@ -676,11 +797,43 @@ export function DocumentsPage() {
         showToast('success', 'Analyse terminée');
       }
     } catch (err) {
-      const message = errorMessage(err, "Erreur lors de l'analyse");
-      setAnalysisError(message);
-      showToast('error', message);
+      if (err instanceof ApiError && err.status === 409) {
+        const backendMessage = err.message || '';
+        const message = /déjà en cours|en cours/i.test(backendMessage)
+          ? backendMessage
+          : 'Un traitement est déjà en cours pour ce document. Le statut sera actualisé automatiquement.';
+        setAnalysisError(message);
+        showToast('error', message);
+        void loadAnalysis(detail.doc.id, { silent: true });
+        void refreshDetail(detail.doc.id);
+      } else {
+        const message = errorMessage(err, "Erreur lors de l'analyse");
+        setAnalysisError(message);
+        showToast('error', message);
+      }
     } finally {
       setAnalysisRunning(false);
+    }
+  };
+
+  const handleRetryDocument = async (doc: SearchDocument) => {
+    if (retryingId) return;
+    setRetryingId(doc.id);
+    const idempotencyKey = globalThis.crypto?.randomUUID
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    try {
+      await apiClient.runDocumentAnalysis(doc.id, undefined, idempotencyKey);
+      showToast('success', 'Traitement relancé');
+    } catch (err) {
+      const message =
+        err instanceof ApiError && err.status === 409
+          ? 'Un traitement est déjà en cours pour ce document.'
+          : errorMessage(err, 'Erreur lors du relancement du traitement');
+      showToast('error', message);
+    } finally {
+      setRetryingId(null);
+      await loadDocuments({ silent: true });
     }
   };
 
@@ -989,10 +1142,14 @@ export function DocumentsPage() {
       );
       closeValidation();
     } catch (err) {
-      const message = errorMessage(
-        err,
-        'Erreur lors de la mise à jour de la validation'
-      );
+      const backendMessage = err instanceof ApiError ? err.message || '' : '';
+      const message =
+        err instanceof ApiError && err.status === 409 && /catégor/i.test(backendMessage)
+          ? 'La définition de la catégorie est en cours de modification : réessayez dans quelques instants.'
+          : errorMessage(
+              err,
+              'Erreur lors de la mise à jour de la validation',
+            );
       setValidationError(message);
       showToast('error', message);
     } finally {
@@ -1285,7 +1442,7 @@ export function DocumentsPage() {
         {error && (
           <div className="error-banner" role="alert">
             <span>{error}</span>
-            <button className="btn btn-secondary btn-sm" onClick={loadDocuments}>
+            <button className="btn btn-secondary btn-sm" onClick={() => void loadDocuments()}>
               Réessayer
             </button>
           </div>
@@ -1302,6 +1459,58 @@ export function DocumentsPage() {
           </>
         ) : !error ? (
           <>
+            {aiView && canRead && (
+              <section className="centre-ia-queues" aria-label="Files de traitement IA">
+                {(
+                  [
+                    ['En attente de traitement', iaQueues.attente, 'pending'],
+                    ['Traitement en cours', iaQueues.enCours, 'processing'],
+                    ['À vérifier', iaQueues.aVerifier, 'completed'],
+                    ['Incomplets', iaQueues.incomplets, 'completed'],
+                    ['Échecs', iaQueues.echecs, 'failed'],
+                  ] as const
+                ).map(([label, items, filter]) => (
+                  <div className="queue-card" key={label}>
+                    <h3>{label}</h3>
+                    {items.length === 0 ? (
+                      <p className="empty-state">Aucun document</p>
+                    ) : (
+                      <ul className="queue-list">
+                        {items.map(item => (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              className="queue-title"
+                              onClick={() => openDetail(item, true)}
+                            >
+                              {item.titre}
+                            </button>
+                            <LifecycleBadge status={lifecycleOf(item)} />
+                            {label === 'Échecs' && canWrite && (
+                              <button
+                                type="button"
+                                className="btn btn-warning btn-sm"
+                                disabled={retryingId === item.id}
+                                onClick={() => void handleRetryDocument(item)}
+                              >
+                                Réessayer
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setAnalyseFilter(filter)}
+                    >
+                      Voir tout
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
             <div className="table-container" role="region" aria-label="Liste des documents" tabIndex={0}>
               <table className="documents-table">
                 <thead>
@@ -1314,13 +1523,14 @@ export function DocumentsPage() {
                     <th scope="col">Modification</th>
                     <th scope="col">Vérification</th>
                     <th scope="col">Validation</th>
+                    <th scope="col">Cycle de vie</th>
                     <th scope="col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {documents.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="empty-state">
+                      <td colSpan={10} className="empty-state">
                         <div className="empty-content">
                           <span className="tile-icon"><Icon name="file" /></span>
                           <strong>Aucun document trouvé</strong>
@@ -1371,6 +1581,9 @@ export function DocumentsPage() {
                             {validationLabel(validationStatusOf(doc))}
                           </span>
                         </td>
+                        <td>
+                          <LifecycleBadge status={lifecycleOf(doc)} />
+                        </td>
                         <td className="actions-cell">
                           <div className="action-buttons">
                             <button
@@ -1380,6 +1593,16 @@ export function DocumentsPage() {
                             >
                               Ouvrir <Icon name="arrow" />
                             </button>
+                            {lifecycleOf(doc) === 'ERREUR_TRAITEMENT' && canWrite && (
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-warning"
+                                disabled={retryingId === doc.id}
+                                onClick={() => void handleRetryDocument(doc)}
+                              >
+                                Réessayer
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -1621,11 +1844,19 @@ export function DocumentsPage() {
                 {detail.doc.statut !== 'actif' ? (
                   <p>Document supprimé : validation impossible.</p>
                 ) : canValidate ? (
+                  <>
                   <div className="action-buttons">
                     {validationStatusOf(detail.doc) !== 'validated' && (
                       <button
                         type="button"
                         className="btn btn-success"
+                        disabled={Boolean(
+                          detail.doc.lifecycle_status &&
+                            ['IMPORTE', 'EN_COURS_TRAITEMENT', 'ERREUR_TRAITEMENT'].includes(
+                              detail.doc.lifecycle_status as string,
+                            ),
+                        )}
+                        title="Terminez d’abord le traitement automatique et la revue humaine avant la validation définitive."
                         onClick={() => openValidation('validate')}
                       >
                         Valider
@@ -1650,6 +1881,13 @@ export function DocumentsPage() {
                       </button>
                     )}
                   </div>
+                  {detail.doc.lifecycle_status &&
+                    ['IMPORTE', 'EN_COURS_TRAITEMENT', 'ERREUR_TRAITEMENT'].includes(
+                      detail.doc.lifecycle_status as string,
+                    ) && (
+                      <p>Validation disponible après la revue humaine.</p>
+                    )}
+                  </>
                 ) : (
                   <p>
                     Validation réservée aux utilisateurs autorisés
@@ -1693,6 +1931,11 @@ export function DocumentsPage() {
                     </div>
                   ) : !analysis ? (
                     <>
+                      {detail.doc.lifecycle_status === 'IMPORTE' && (
+                        <p role="status">
+                          Traitement automatique en attente…
+                        </p>
+                      )}
                       <p className="empty-state">
                         Ce document n'a pas encore été analysé.
                       </p>
@@ -1732,6 +1975,16 @@ export function DocumentsPage() {
                         analysis.error_message && (
                           <div className="form-error" role="alert">
                             {analysis.error_message}
+                            {canWrite && (
+                              <button
+                                type="button"
+                                className="btn btn-warning btn-sm"
+                                onClick={handleRunAnalysis}
+                                disabled={analysisRunning}
+                              >
+                                Réessayer
+                              </button>
+                            )}
                           </div>
                         )}
                       {analysis.statut !== 'failed' &&

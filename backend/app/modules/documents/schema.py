@@ -5,6 +5,8 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.modules.documents.lifecycle import DocumentLifecycle
+
 
 class DocumentVersionResponse(BaseModel):
     """Version d'un document retournée par l'API."""
@@ -36,6 +38,7 @@ class DocumentResponse(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     statut: str
     statut_verification: Optional[str] = None
+    lifecycle_status: DocumentLifecycle = DocumentLifecycle.IMPORTE
     # Validation définitive (Member 2) : les documents antérieurs sans
     # champ sont exposés comme "pending" (rétrocompatible).
     validation_status: str = "pending"

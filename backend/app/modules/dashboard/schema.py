@@ -63,6 +63,11 @@ class DashboardStatsResponse(BaseModel):
         description="pending | processing | completed | partial | failed "
         "+ sans_analyse"
     )
+    par_cycle_de_vie: dict[str, int] = Field(
+        default_factory=dict,
+        description="IMPORTE | EN_COURS_TRAITEMENT | A_VERIFIER | "
+        "INCOMPLET | VALIDE | ERREUR_TRAITEMENT",
+    )
     documents_sans_analyse: int = Field(ge=0)
     taille_totale_octets: int = Field(ge=0)
     documents_recents: list[RecentDocument]

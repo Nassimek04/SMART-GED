@@ -413,6 +413,12 @@ class TestDocumentServiceHistory:
             self.env, category_id=str(cat["_id"]),
             metadata={"numero": "F-1"}, statut_verification="complet",
         )
+        base["human_review"] = {
+            "category_id": str(cat["_id"]),
+            "category_revision": 0,
+            "current_version": base["current_version"],
+            "metadata_revision": 0,
+        }
         simulate_mongo_update(self.env, base)
         r = DocumentService().verify_document_metadata(
             VALID_ID, viewer_id="user-1", is_admin=False
