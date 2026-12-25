@@ -1,0 +1,19 @@
+# Contexte frontend/ = build Vite + Nginx (voir frontend/Dockerfile).
+
+node_modules
+dist
+build
+coverage
+
+# Secrets locaux (le .env.example documenté reste dans le contexte)
+.env
+.env.*
+!.env.example
+
+.git
+*.log
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db

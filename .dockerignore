@@ -1,0 +1,49 @@
+# Contexte racine = build backend uniquement (voir backend/Dockerfile).
+# Le frontend n'est pas copié dans l'image backend : on l'exclut du contexte.
+
+.git
+.github
+
+# Secrets et environnements locaux (jamais dans une image)
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+backend/.env
+backend/.env.*
+
+# Environnements Python / caches
+.venv
+venv
+backend/.venv
+**/__pycache__
+*.py[cod]
+**/*.py[cod]
+.pytest_cache
+**/.pytest_cache
+.coverage
+htmlcov
+
+# Tests backend non nécessaires à l'image runtime (scripts conservés)
+backend/tests
+
+# Frontend et documentation : hors contexte backend
+frontend
+docs
+docker-compose.yml
+
+# Node / artefacts
+node_modules
+**/node_modules
+dist
+**/dist
+build
+coverage
+
+# Divers
+*.log
+*.tmp
+*.temp
+.DS_Store
+Thumbs.db

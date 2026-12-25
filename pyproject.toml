@@ -13,9 +13,10 @@ dependencies = [
     "uvicorn[standard]>=0.27.0",
     "motor>=3.3.2",
     "pymongo>=4.6.1",
-    "python-jose[cryptography]>=3.3.0",
-    "passlib>=1.7.4",
-    "pwdlib>=0.3.0",
+    # JWT : le code importe « jwt » (PyJWT), jamais python-jose.
+    "PyJWT>=2.8.0",
+    # PasswordHash.recommended() (pwdlib) exige l'extra argon2.
+    "pwdlib[argon2]>=0.3.0",
     "pydantic>=2.5.3",
     "pydantic-settings>=2.1.0",
     "python-multipart>=0.0.6",

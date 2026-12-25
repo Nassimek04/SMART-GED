@@ -1,0 +1,67 @@
+# SmartGED — stack Docker complète (MongoDB + backend FastAPI + frontend Nginx).
+#
+# Copier .env.example vers .env et remplacer JWT_SECRET_KEY avant usage.
+# Le contexte backend est la racine du dépôt : le pyproject.toml y vit
+# et le package Python « app » est dans backend/ (voir backend/Dockerfile).
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "${MONGO_PORT:-27017}:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.adminCommand('ping')\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      - smartged-net
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      # Réseau Docker Compose : MongoDB joignable par son nom de service.
+      MONGODB_URL: mongodb://mongo:27017
+      DATABASE_NAME: ${DATABASE_NAME:-smart_ged}
+      # Variable obligatoire : Compose échoue avec ce message si elle est
+      # absente (aucun secret codé en dur dans ce fichier).
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY:?JWT_SECRET_KEY est requis : copiez .env.example vers .env et définissez un secret aléatoire d'au moins 32 caractères}"
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    networks:
+      - smartged-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        # URL relative : Nginx proxifie /api/ vers backend:8000.
+        VITE_API_URL: /api/v1
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    networks:
+      - smartged-net
+
+volumes:
+  mongo_data:
+
+networks:
+  smartged-net:
+    driver: bridge
