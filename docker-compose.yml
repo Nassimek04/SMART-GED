@@ -35,6 +35,12 @@ services:
       JWT_SECRET_KEY: "${JWT_SECRET_KEY:?JWT_SECRET_KEY est requis : copiez .env.example vers .env et définissez un secret aléatoire d'au moins 32 caractères}"
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       JWT_ACCESS_TOKEN_EXPIRE_MINUTES: ${JWT_ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      GROQ_ENABLED: "${GROQ_ENABLED:-false}"
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      GROQ_MODEL: "${GROQ_MODEL:-openai/gpt-oss-20b}"
+      NLP_PROVIDER: "${NLP_PROVIDER:-groq}"
+      GROQ_TIMEOUT_SECONDS: "${GROQ_TIMEOUT_SECONDS:-30}"
+      GROQ_MAX_RETRIES: "${GROQ_MAX_RETRIES:-1}"
     depends_on:
       mongo:
         condition: service_healthy
