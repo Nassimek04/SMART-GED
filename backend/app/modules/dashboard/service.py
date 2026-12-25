@@ -28,7 +28,14 @@ from app.modules.documents.dao import (
     current_file_lookup,
 )
 from app.modules.documents.history import EVENTS_COLLECTION
-from app.modules.documents.model import STATUT_ACTIF, STATUT_SUPPRIME
+from app.modules.documents.lifecycle import DocumentLifecycle
+from app.modules.documents.model import (
+    STATUT_ACTIF,
+    STATUT_COMPLET,
+    STATUT_CORRIGE,
+    STATUT_INCOMPLET,
+    STATUT_SUPPRIME,
+)
 from app.modules.documents.service import DocumentService
 from app.modules.dashboard.schema import (
     CategoryCount,
@@ -49,6 +56,7 @@ ANALYSIS_KEYS = (
     STATUT_FAILED,
 )
 SANS_ANALYSE = "sans_analyse"
+LIFECYCLE_KEYS = tuple(state.value for state in DocumentLifecycle)
 
 RECENTS_LIMIT = 5
 ACTIVITY_LIMIT = 10
@@ -134,6 +142,66 @@ class DashboardService:
                                         },
                                         SANS_ANALYSE,
                                     ]
+                                },
+                                "count": {"$sum": 1},
+                            }
+                        }
+                    ],
+                    "par_cycle_de_vie": [
+                        {
+                            "$group": {
+                                "_id": {
+                                    # Projection identique à resolve_lifecycle.
+                                    "$let": {
+                                        "vars": {
+                                            "analyse_statut": {
+                                                "$first": {
+                                                    "$ifNull": ["$analyse.statut", []]
+                                                }
+                                            },
+                                            "validation": {
+                                                "$ifNull": ["$validation_status", "pending"]
+                                            },
+                                        },
+                                        "in": {
+                                            "$switch": {
+                                                "branches": [
+                                                    {
+                                                        "case": {"$eq": ["$$validation", "validated"]},
+                                                        "then": DocumentLifecycle.VALIDE.value,
+                                                    },
+                                                    {
+                                                        "case": {"$eq": ["$$analyse_statut", STATUT_PROCESSING]},
+                                                        "then": DocumentLifecycle.EN_COURS_TRAITEMENT.value,
+                                                    },
+                                                    {
+                                                        "case": {"$eq": ["$$analyse_statut", STATUT_FAILED]},
+                                                        "then": DocumentLifecycle.ERREUR_TRAITEMENT.value,
+                                                    },
+                                                    {
+                                                        "case": {
+                                                            "$in": [
+                                                                "$statut_verification",
+                                                                [STATUT_INCOMPLET, STATUT_CORRIGE],
+                                                            ]
+                                                        },
+                                                        "then": DocumentLifecycle.INCOMPLET.value,
+                                                    },
+                                                    {
+                                                        "case": {
+                                                            "$or": [
+                                                                {"$eq": ["$statut_verification", STATUT_COMPLET]},
+                                                                {"$in": ["$$analyse_statut", [STATUT_COMPLETED, STATUT_PARTIAL]]},
+                                                                {"$eq": ["$$validation", "rejected"]},
+                                                            ]
+                                                        },
+                                                        "then": DocumentLifecycle.A_VERIFIER.value,
+                                                    },
+                                                ],
+                                                "default": DocumentLifecycle.IMPORTE.value,
+                                            }
+                                        },
+                                    }
                                 },
                                 "count": {"$sum": 1},
                             }
@@ -289,6 +357,12 @@ class DashboardService:
                 par_analyse[key] = int(par_analyse.get(key, 0)) + count
         par_analyse[SANS_ANALYSE] = sans_analyse
 
+        par_cycle_de_vie = {key: 0 for key in LIFECYCLE_KEYS}
+        for row in agg.get("par_cycle_de_vie", []):
+            key = str(row.get("_id") or DocumentLifecycle.IMPORTE.value)
+            if key in par_cycle_de_vie:
+                par_cycle_de_vie[key] += int(row.get("count", 0))
+
         # Taille totale des versions courantes.
         taille_rows = agg.get("taille") or []
         taille = int(taille_rows[0].get("total", 0)) if taille_rows else 0
@@ -329,6 +403,7 @@ class DashboardService:
             par_categorie=par_categorie,
             par_statut_validation=par_validation,
             par_statut_analyse=par_analyse,
+            par_cycle_de_vie=par_cycle_de_vie,
             documents_sans_analyse=sans_analyse,
             taille_totale_octets=taille,
             documents_recents=recents,

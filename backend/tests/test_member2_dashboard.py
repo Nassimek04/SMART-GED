@@ -219,12 +219,12 @@ class TestDashboardScope:
 
         pipeline = env.docs.aggregate.call_args.args[0]
         stages = [next(iter(p)) for p in pipeline]
-        assert stages.count("$lookup") == 2
+        assert stages.count("$lookup") == 3
         assert "$facet" in stages
         facet_stage = pipeline[-1]["$facet"]
         assert set(facet_stage) >= {
             "par_statut", "par_categorie", "par_statut_validation",
-            "par_statut_analyse", "taille", "recents", "uploads",
+            "par_statut_analyse", "par_cycle_de_vie", "taille", "recents", "uploads",
         }
 
 

@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 import type { DashboardStatsResponse } from '../types';
 import { historyActionLabel } from '../utils/history';
 import { EmptyState, ErrorState, LoadingState } from './ui';
+import { LIFECYCLE_LABELS, LIFECYCLE_ORDER } from './LifecycleStatus';
 
 const VALIDATION_LABELS: Array<[string, string]> = [
   ['pending', 'En attente'],
@@ -120,6 +121,9 @@ export function StatsPanel({
     0,
     ...stats.uploads_par_mois.map(month => month.count)
   );
+  const lifecycleMax = stats.par_cycle_de_vie
+    ? Math.max(0, ...LIFECYCLE_ORDER.map(key => stats.par_cycle_de_vie![key] ?? 0))
+    : 0;
 
   return (
     <div className="stats-overview">
@@ -185,6 +189,20 @@ export function StatsPanel({
             />
           ))}
         </BarPanel>
+
+        {stats.par_cycle_de_vie && (
+          <BarPanel title="Cycle de vie">
+            {LIFECYCLE_ORDER.map(key => (
+              <BarRow
+                key={key}
+                label={LIFECYCLE_LABELS[key]}
+                count={stats.par_cycle_de_vie![key] ?? 0}
+                max={lifecycleMax}
+                status={key}
+              />
+            ))}
+          </BarPanel>
+        )}
 
         <BarPanel title="Uploads par mois">
           {stats.uploads_par_mois.length === 0 ? (

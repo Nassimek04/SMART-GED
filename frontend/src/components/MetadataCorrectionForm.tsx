@@ -49,10 +49,22 @@ export function MetadataCorrectionForm({ champs, metadata, disabled, onSubmit, s
   const [unchanged, setUnchanged] = useState(false);
   const submitting = useRef(false);
 
+  const prevInitRef = useRef<Record<string, string>>({});
+
   useEffect(() => {
     const v: Record<string, string> = {};
     for (const f of champs) v[f.nom] = metaToInput(metadata[f.nom]);
-    setValues(v);
+    const prevInit = prevInitRef.current;
+    // Merge confirmed metadata without clobbering unsaved typing: fields the
+    // user has not edited since the last initialization take the fresh value.
+    setValues((current) => {
+      const merged: Record<string, string> = {};
+      for (const f of champs) {
+        merged[f.nom] = current[f.nom] === prevInit[f.nom] ? v[f.nom] : current[f.nom];
+      }
+      return merged;
+    });
+    prevInitRef.current = v;
   }, [champs, metadata]);
 
   const handleSubmit = async (e: FormEvent) => {

@@ -1213,3 +1213,12 @@ body:has(.modal-overlay) { overflow: hidden; }
   .btn, .nav-card, .completeness-fill { transition: none; }
   .spinner, .spinner-small, .skeleton-row, .toast { animation: none; }
 }
+
+/* Centre IA (Phase 4) */
+.centre-ia-queues{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:0 0 20px}
+.queue-card{background:var(--white);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
+.queue-card h3{margin:0 0 10px;font-size:1rem}
+.queue-list{list-style:none;margin:0 0 10px;padding:0;display:grid;gap:8px}
+.queue-list li{display:flex;align-items:center;gap:8px;justify-content:space-between;flex-wrap:wrap}
+.queue-title{text-align:left;background:none;border:0;color:var(--petrol-dark);font:inherit;cursor:pointer;padding:0}
+@media (max-width:640px){.centre-ia-queues{grid-template-columns:1fr}}
