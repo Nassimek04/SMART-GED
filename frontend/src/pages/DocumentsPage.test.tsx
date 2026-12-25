@@ -673,6 +673,29 @@ describe('DocumentsPage', () => {
   // Analyse (Sprint 4)
   // -----------------------------------------------------------------------
 
+  test('opens the existing analysis from Centre IA and moves focus to human review', async () => {
+    mockList([makeDocument()]);
+    vi.mocked(apiClient.getDocumentAnalysis).mockResolvedValue(makeAnalysis());
+    renderPage();
+
+    await userEventInstance.click(screen.getByRole('link', { name: 'Centre IA' }));
+    expect(screen.getByRole('heading', { name: 'Centre IA', level: 1 })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Centre IA' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'Documents' })).not.toHaveAttribute('aria-current');
+    expect(await screen.findByRole('cell', { name: 'PDF' })).toBeInTheDocument();
+    const trigger = screen.getByRole('button', { name: 'Voir l’analyse IA de Facture fournisseur' });
+    await userEventInstance.click(trigger);
+
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Analyse IA' })).toHaveFocus();
+    expect(apiClient.getDocumentAnalysis).toHaveBeenCalledWith('doc-1');
+    expect(apiClient.runDocumentAnalysis).not.toHaveBeenCalled();
+    await userEventInstance.click(within(dialog).getByRole('button', { name: 'Revoir les suggestions' }));
+    expect(within(dialog).getByRole('heading', { name: 'Revue humaine' })).toHaveFocus();
+    await userEventInstance.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+  });
+
   test('should show the non-analyzed state with an Analyser button', async () => {
     mockList([makeDocument()]);
     (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(

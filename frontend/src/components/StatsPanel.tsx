@@ -7,6 +7,7 @@
 import type { ReactNode } from 'react';
 import type { DashboardStatsResponse } from '../types';
 import { historyActionLabel } from '../utils/history';
+import { EmptyState, ErrorState, LoadingState } from './ui';
 
 const VALIDATION_LABELS: Array<[string, string]> = [
   ['pending', 'En attente'],
@@ -41,14 +42,16 @@ function BarRow({
   label,
   count,
   max,
+  status,
 }: {
   label: string;
   count: number;
   max: number;
+  status?: string;
 }) {
   const percent = max > 0 ? Math.round((count / max) * 100) : 0;
   return (
-    <div className="stat-bar-row">
+    <div className="stat-bar-row" data-status={status}>
       <span className="stat-bar-label">{label}</span>
       <span
         className="stat-bar-track"
@@ -92,30 +95,12 @@ export function StatsPanel({
   onRetry?: () => void;
 }) {
   if (loading) {
-    return (
-      <p className="loading-state" role="status">
-        <span className="spinner-small" aria-hidden="true" /> Chargement des
-        statistiques...
-      </p>
-    );
+    return <LoadingState>Chargement des statistiques...</LoadingState>;
   }
 
   if (error || !stats) {
     return (
-      <div className="error-banner" role="alert">
-        <span>
-          {error ?? 'Statistiques indisponibles pour le moment.'}
-        </span>
-        {onRetry && (
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={onRetry}
-          >
-            Réessayer
-          </button>
-        )}
-      </div>
+      <ErrorState message={error ?? 'Statistiques indisponibles pour le moment.'} onRetry={onRetry} />
     );
   }
 
@@ -164,7 +149,7 @@ export function StatsPanel({
       <div className="stats-panels">
         <BarPanel title="Par catégorie">
           {stats.par_categorie.length === 0 ? (
-            <p className="empty-state">Aucun document</p>
+              <EmptyState>Aucun document</EmptyState>
           ) : (
             stats.par_categorie.map(category => (
               <BarRow
@@ -184,6 +169,7 @@ export function StatsPanel({
               label={label}
               count={stats.par_statut_validation[key] ?? 0}
               max={validationMax}
+              status={key}
             />
           ))}
         </BarPanel>
@@ -195,13 +181,14 @@ export function StatsPanel({
               label={label}
               count={stats.par_statut_analyse[key] ?? 0}
               max={analysisMax}
+              status={key}
             />
           ))}
         </BarPanel>
 
         <BarPanel title="Uploads par mois">
           {stats.uploads_par_mois.length === 0 ? (
-            <p className="empty-state">Aucun upload récent</p>
+              <EmptyState>Aucun upload récent</EmptyState>
           ) : (
             stats.uploads_par_mois.map(month => (
               <BarRow
@@ -219,7 +206,7 @@ export function StatsPanel({
         <section className="stats-panel" aria-label="Documents récents">
           <h3>Documents récents</h3>
           {stats.documents_recents.length === 0 ? (
-            <p className="empty-state">Aucun document récent</p>
+            <EmptyState>Aucun document récent</EmptyState>
           ) : (
             <ul className="stats-list">
               {stats.documents_recents.map(doc => (
@@ -242,7 +229,7 @@ export function StatsPanel({
         <section className="stats-panel" aria-label="Activité récente">
           <h3>Activité récente</h3>
           {stats.activite_recente.length === 0 ? (
-            <p className="empty-state">Aucune activité récente</p>
+            <EmptyState>Aucune activité récente</EmptyState>
           ) : (
             <ul className="stats-list">
               {stats.activite_recente.map(event => (

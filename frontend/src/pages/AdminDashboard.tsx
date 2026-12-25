@@ -5,13 +5,15 @@ import { useAuth } from '../context/AuthContext';
 import { DashboardLink } from '../components/DashboardLink';
 import { Icon } from '../components/Icon';
 import { StatsPanel } from '../components/StatsPanel';
-import { WorkspaceHeader } from '../components/WorkspaceHeader';
+import { WorkspaceHeader, WorkspacePageHeader } from '../components/WorkspaceHeader';
+import { Card, PageHeader } from '../components/ui';
 import { apiClient, ApiError } from '../api/client';
 import type { DashboardStatsResponse } from '../types';
 
 export function AdminDashboard() {
   const { user, hasPermission } = useAuth();
   const [userCount, setUserCount] = useState<number | null>(null);
+  const [userCountUnavailable, setUserCountUnavailable] = useState(false);
   const [stats, setStats] = useState<DashboardStatsResponse | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState<string | null>(null);
@@ -23,7 +25,7 @@ export function AdminDashboard() {
         const users = await apiClient.listUsers(1, 1);
         if (!cancelled) setUserCount(users.total);
       } catch {
-        /* Compteur utilisateurs indisponible : affichage « — » conservé. */
+        if (!cancelled) setUserCountUnavailable(true);
       }
     })();
     return () => { cancelled = true; };
@@ -56,21 +58,23 @@ export function AdminDashboard() {
 
   return (
     <div className="admin-dashboard">
-      <WorkspaceHeader title="Espace Administrateur" />
+      <WorkspaceHeader />
       <main className="dashboard-content">
+        <WorkspacePageHeader title="Espace Administrateur" />
         <dl className="stats-grid" aria-label="Statistiques">
-          <div className="stat-card">
+          <Card className="stat-card">
             <dt><span className="tile-icon"><Icon name="users" /></span> Utilisateurs</dt>
             <dd className="stat-value">{userCount ?? '—'}</dd>
-          </div>
-          <div className="stat-card">
+            {userCountUnavailable && <dd className="stat-unavailable">Nombre indisponible</dd>}
+          </Card>
+          <Card className="stat-card">
             <dt><span className="tile-icon"><Icon name="file" /></span> Documents</dt>
-            <dd className="stat-value">{stats?.total_documents ?? '—'}</dd>
-          </div>
+            <dd className="stat-value">{!statsLoading && !statsError ? stats?.total_documents ?? '—' : '—'}</dd>
+          </Card>
         </dl>
 
         <section className="workspace-section" aria-labelledby="stats-title">
-          <h2 id="stats-title">Aperçu de l’espace</h2>
+          <PageHeader id="stats-title" title="Aperçu de l’espace" />
           <StatsPanel
             stats={stats}
             loading={statsLoading}
@@ -80,7 +84,7 @@ export function AdminDashboard() {
         </section>
 
         <section className="workspace-section" aria-labelledby="sections-title">
-          <h2 id="sections-title">Accès rapides</h2>
+          <PageHeader id="sections-title" title="Accès rapides" />
           <div className="nav-cards">
             {hasPermission('documents:read') && <DashboardLink to="/admin/documents" icon="file" title="Documents"
               description="Ajouter des fichiers, suivre leurs versions et vérifier leurs métadonnées."
