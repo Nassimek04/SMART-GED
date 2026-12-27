@@ -1,0 +1,2 @@
+cryptography==51.0.1
+pymongo==4.20.3

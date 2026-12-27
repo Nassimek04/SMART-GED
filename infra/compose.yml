@@ -1,0 +1,92 @@
+# Operate through infrastructure.py; no historical volume references.
+name: ${SMARTGED_PROJECT:?Use infrastructure.py}
+services:
+  mongo:
+    image: mongo:7@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+    restart: unless-stopped
+    entrypoint: ["/bin/bash", "/opt/smartged/mongo-entrypoint.sh"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: administrator
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /run/secrets/root_password
+      SMARTGED_DATABASE: ${SMARTGED_DATABASE:?}
+    secrets: [root_password, app_password, backup_password, replica_key, backup_tool]
+    volumes:
+      - mongo_data:/data/db
+      - ./mongo-entrypoint.sh:/opt/smartged/mongo-entrypoint.sh:ro
+      - ./bootstrap.js:/opt/smartged/bootstrap.js:ro
+      - ./mongo-health.js:/opt/smartged/mongo-health.js:ro
+    tmpfs: [/tmp, /data/configdb]
+    ports: ["127.0.0.1:${SMARTGED_MONGO_PORT:?}:27017"]
+    networks: [database]
+    labels:
+      org.smartged.managed: phase-d-v1
+      org.smartged.environment: ${SMARTGED_ENVIRONMENT:?}
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--file", "/opt/smartged/mongo-health.js"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  backend:
+    labels:
+      org.smartged.managed: phase-d-v1
+      org.smartged.environment: ${SMARTGED_ENVIRONMENT:?}
+    image: smartged/backend:${SMARTGED_IMAGE_TAG:?}
+    build:
+      context: ..
+      dockerfile: infra/backend.Dockerfile
+      labels:
+        org.opencontainers.image.revision: ${SMARTGED_REVISION:?}
+        org.opencontainers.image.source: https://github.com/Nassimek04/SMART-GED
+        org.smartged.source-tree-sha256: ${SMARTGED_TREE_SHA:?}
+        org.smartged.worktree-dirty: ${SMARTGED_DIRTY:?}
+    restart: unless-stopped
+    environment:
+      DATABASE_NAME: ${SMARTGED_DATABASE:?}
+      GROQ_ENABLED: ${SMARTGED_GROQ_ENABLED:-false}
+      NLP_PROVIDER: ${SMARTGED_NLP_PROVIDER:-deterministic}
+      GROQ_MODEL: openai/gpt-oss-20b
+      GROQ_TIMEOUT_SECONDS: "30"
+      GROQ_MAX_RETRIES: "1"
+    secrets: [app_password, jwt_secret, groq_key]
+    ports: ["127.0.0.1:${SMARTGED_BACKEND_PORT:?}:8000"]
+    networks: [database, web]
+    depends_on:
+      mongo: {condition: service_healthy}
+  frontend:
+    labels:
+      org.smartged.managed: phase-d-v1
+      org.smartged.environment: ${SMARTGED_ENVIRONMENT:?}
+    image: smartged/frontend:${SMARTGED_IMAGE_TAG:?}
+    build:
+      context: ../frontend
+      args: {VITE_API_URL: /api/v1}
+      labels:
+        org.opencontainers.image.revision: ${SMARTGED_REVISION:?}
+        org.opencontainers.image.source: https://github.com/Nassimek04/SMART-GED
+        org.smartged.source-tree-sha256: ${SMARTGED_TREE_SHA:?}
+        org.smartged.worktree-dirty: ${SMARTGED_DIRTY:?}
+    restart: unless-stopped
+    ports: ["127.0.0.1:${SMARTGED_FRONTEND_PORT:?}:80"]
+    networks: [web]
+    depends_on:
+      backend: {condition: service_healthy}
+volumes:
+  mongo_data:
+    external: true
+    name: ${SMARTGED_VOLUME:?Explicit volume-init required}
+networks:
+  database:
+    external: true
+    name: ${SMARTGED_PROJECT:?}_database
+  web:
+    external: true
+    name: ${SMARTGED_PROJECT:?}_web
+secrets:
+  root_password: {file: "${SMARTGED_SECRET_DIR:?}/root_password"}
+  app_password: {file: "${SMARTGED_SECRET_DIR:?}/app_password"}
+  backup_password: {file: "${SMARTGED_SECRET_DIR:?}/backup_password"}
+  replica_key: {file: "${SMARTGED_SECRET_DIR:?}/replica_key"}
+  jwt_secret: {file: "${SMARTGED_SECRET_DIR:?}/jwt_secret"}
+  groq_key: {file: "${SMARTGED_SECRET_DIR:?}/groq_key"}
+
+  backup_tool: {file: "${SMARTGED_SECRET_DIR:?}/backup_tool.yml"}
