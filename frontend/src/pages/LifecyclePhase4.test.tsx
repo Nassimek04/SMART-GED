@@ -26,6 +26,7 @@ vi.mock('../api/client', () => ({
     restoreDocumentVersion: vi.fn(),
     downloadDocument: vi.fn(),
     downloadDocumentVersion: vi.fn(),
+    previewDocumentVersion: vi.fn().mockResolvedValue({ blob: new Blob(), contentType: 'text/plain' }),
     listCategories: vi.fn(),
     verifyDocument: vi.fn().mockResolvedValue({ document_id: 'doc-1', verifie: true, statut: 'actif', statut_verification: 'complet', category_id: 'cat-1', category_nom: 'Facture', champs_obligatoires: ['numero'], champs_ok: ['numero'], champs_manquants: [], champs_invalides: [], erreurs: [], completeness_percent: 100, metadata: { numero: 'F-1' } }),
     correctDocumentField: vi.fn(),
@@ -181,10 +182,49 @@ async function openDetail(doc: ReturnType<typeof makeDocument>, analysis: Record
 describe('LifecyclePhase4', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(apiClient.listDocumentVersions).mockResolvedValue([]);
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('masque la revue courante pendant la consultation historique et conserve le brouillon', async () => {
+    const historical = makeVersion();
+    const current = { ...makeVersion(), id: 'ver-2', version: 2, filename: 'courante.pdf' };
+    const doc = makeDocument({ current_version: 2, current_file: current });
+    mockList([doc]);
+    vi.mocked(apiClient.listDocumentVersions).mockResolvedValue([current, historical]);
+
+    const view = within(await openDetail(doc, makeAnalysis({ version: 2 })));
+    const field = await view.findByLabelText('Montant');
+    await user.type(field, '1300');
+    await user.selectOptions(view.getByLabelText('Version affichée'), '1');
+
+    expect(view.getByRole('region', { name: 'Consultation historique' })).toBeVisible();
+    expect(view.queryByRole('button', { name: 'Valider' })).not.toBeInTheDocument();
+    expect(view.queryByRole('region', { name: "Suggestions de l'analyse IA" })).not.toBeInTheDocument();
+    expect(field).not.toBeVisible();
+    expect(apiClient.previewDocumentVersion).toHaveBeenLastCalledWith('doc-1', 1, expect.any(AbortSignal));
+
+    await user.click(view.getByRole('button', { name: 'Revenir à la version courante' }));
+    expect(field).toBeVisible();
+    expect(field).toHaveValue(1300);
+    expect(view.getByLabelText('Version affichée')).toHaveFocus();
+    expect(apiClient.restoreDocumentVersion).not.toHaveBeenCalled();
+  });
+
+  it('ne présente pas les résultats d’une autre version comme analyse courante', async () => {
+    const doc = makeDocument({ current_version: 2, current_file: { ...makeVersion(), version: 2 } });
+    // Le tableau n'a pas encore reçu la nouvelle version.
+    mockList([makeDocument()]);
+    const view = within(await openDetail(doc, makeAnalysis({
+      version: 1, resume: 'Résumé réservé à la version v1',
+    })));
+    expect(await view.findByRole('heading', { name: 'Revue de la version v2' })).toBeVisible();
+    expect(await view.findByText(/n'a pas encore été analysé/)).toBeVisible();
+    expect(view.queryByText('Résumé réservé à la version v1')).not.toBeInTheDocument();
+    expect(view.queryByRole('button', { name: 'Appliquer la suggestion' })).not.toBeInTheDocument();
   });
 
   it('affiche les six libellés de cycle de vie', () => {
@@ -273,12 +313,19 @@ describe('LifecyclePhase4', () => {
   it('préserve les corrections non enregistrées pendant un rafraîchissement', async () => {
     vi.useFakeTimers();
     const doc = makeDocument({ lifecycle_status: 'EN_COURS_TRAITEMENT' });
-    // Nouveau objet mais métadonnées identiques : l’identité doit être préservée.
-    const fresh = makeDocument({ lifecycle_status: 'EN_COURS_TRAITEMENT' });
-    vi.mocked(apiClient.getDocument).mockResolvedValue(fresh as never);
-    vi.mocked(apiClient.getDocumentAnalysis).mockResolvedValue(
-      makeAnalysis({ statut: 'processing' }) as never,
-    );
+    const fresh = makeDocument({
+      lifecycle_status: 'A_VERIFIER',
+      metadata: { numero: 'F-CONTEMPORAIN' },
+      metadata_revision: 1,
+    });
+    vi.mocked(apiClient.getDocument)
+      .mockResolvedValueOnce(doc as never)
+      .mockResolvedValue(fresh as never);
+    vi.mocked(apiClient.getDocumentAnalysis)
+      .mockResolvedValueOnce(makeAnalysis({ statut: 'processing' }) as never)
+      .mockResolvedValue(makeAnalysis({
+        statut: 'completed', analysis_run_id: 'run-2', suggested_metadata: { numero: 'F-3' },
+      }) as never);
     mockList([doc]);
 
     renderPage();
@@ -300,7 +347,9 @@ describe('LifecyclePhase4', () => {
     await act(async () => { await Promise.resolve(); });
 
     const after = dialog.querySelector('#correction-montant') as HTMLInputElement | null;
+    expect(after).toBe(input);
     expect(after!.value).toBe('1300');
+    expect(within(dialog).getByText('Suggérée : F-3')).toBeVisible();
   });
 
   it('explique en français un conflit 409 de barrière de catégorie lors de la validation', async () => {

@@ -1,12 +1,13 @@
 import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { Icon } from './Icon';
 
-export function Modal({ title, onClose, children, wide = false, view }: {
+export function Modal({ title, onClose, children, wide = false, view, className }: {
   title: ReactNode;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
   view?: string;
+  className?: string;
 }) {
   const titleId = useId();
   const dialog = useRef<HTMLDivElement>(null);
@@ -48,7 +49,7 @@ export function Modal({ title, onClose, children, wide = false, view }: {
     if (event.key !== 'Tab') return;
 
     const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-      'button, input, select, textarea, a[href], [tabindex]',
+      'button, input, select, textarea, a[href], summary, [tabindex]',
     )).filter(control => control.tabIndex >= 0 && !control.matches(':disabled') && control.getClientRects().length > 0);
     const first = controls[0];
     const last = controls[controls.length - 1];
@@ -68,7 +69,7 @@ export function Modal({ title, onClose, children, wide = false, view }: {
     <div className="modal-overlay" role="presentation" onClick={event => {
       if (event.target === event.currentTarget) onClose();
     }}>
-      <div className={`modal${wide ? ' modal-wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId}
+      <div className={['modal', wide && 'modal-wide', className].filter(Boolean).join(' ')} role="dialog" aria-modal="true" aria-labelledby={titleId}
         ref={dialog} tabIndex={-1} onKeyDown={handleKeyDown}>
         <div className="modal-header">
           <h2 id={titleId}>{title}</h2>

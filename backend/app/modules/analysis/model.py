@@ -32,7 +32,7 @@ METHODE_PPTX_TEXT = "pptx_text"
 METHODE_OCR_IMAGE = "ocr_image"
 METHODE_OCR_UNAVAILABLE = "ocr_unavailable"
 METHODE_UNSUPPORTED = "unsupported"
-METHODE_MIXED = "mixed"  # texte natif + OCR (non atteint sans OCR PDF)
+METHODE_MIXED = "mixed"  # texte PDF natif et OCR page par page
 
 # Codes d'erreur (génériques, jamais de stack trace ni de chemin).
 ERREUR_OCR_UNAVAILABLE = "ocr_unavailable"

@@ -1347,6 +1347,88 @@ class DocumentService:
             )
         return self._build_download(version)
 
+    # -- Aperçu sécurisé (Phase 2) -----------------------------------------
+    # Types prévisualisables : signature réelle du contenu exigée, jamais
+    # seulement l'extension ou le MIME déclaré. Le fichier GridFS n'est
+    # jamais modifié ; seul un préfixe est lu puis réémis tel quel.
+
+    _PREVIEW_SIGNATURES: tuple[tuple[bytes, str, str], ...] = (
+        (b"%PDF-", "application/pdf", "pdf"),
+        (b"\x89PNG\r\n\x1a\n", "image/png", "png"),
+        (b"\xff\xd8\xff", "image/jpeg", "jpeg"),
+    )
+
+    def preview_version(
+        self,
+        document_id: str,
+        version_number: int,
+        viewer_id: Optional[str],
+        is_admin: bool,
+    ) -> FileDownload:
+        """Prépare l'aperçu d'une version (PDF/PNG/JPEG validés).
+
+        - Même contrôle d'accès que le téléchargement (404 si invisible).
+        - Document supprimé → 404 explicite (y compris pour un admin).
+        - Version rattachée à un autre document → 404.
+        - Signature absente/non reconnue ou MIME déclaré incohérent → 415.
+        """
+        doc = self._load_visible(document_id, viewer_id, is_admin)
+        if doc.get("statut", STATUT_ACTIF) != STATUT_ACTIF:
+            raise DocumentNotFoundError("Document introuvable.")
+        version = self.version_dao.find(doc["_id"], version_number)
+        if not version:
+            raise DocumentVersionNotFoundError(
+                f"Version {version_number} introuvable."
+            )
+        owner = version.get("document_id")
+        if owner is not None and str(owner) != str(doc["_id"]):
+            raise DocumentVersionNotFoundError(
+                f"Version {version_number} introuvable."
+            )
+        try:
+            grid_out = self.fs.get(version["file_id"])
+        except GridFSError:
+            raise DocumentVersionNotFoundError(
+                "Fichier introuvable."
+            ) from None
+
+        prefix = grid_out.read(8) or b""
+        detected_type: Optional[str] = None
+        for signature, media_type, _kind in self._PREVIEW_SIGNATURES:
+            if prefix.startswith(signature):
+                detected_type = media_type
+                break
+        if detected_type is None:
+            raise UnsupportedFileTypeError(
+                "Aperçu non pris en charge pour ce fichier."
+            )
+        declared = (
+            str(version.get("content_type") or "")
+            .strip().lower().split(";", 1)[0].strip()
+        )
+        if declared and declared not in GENERIC_CONTENT_TYPES:
+            if declared != detected_type:
+                raise UnsupportedFileTypeError(
+                    "Le contenu réel du fichier ne correspond pas "
+                    "à son type déclaré : aperçu refusé."
+                )
+
+        def stream() -> Iterator[bytes]:
+            if prefix:
+                yield prefix
+            while True:
+                chunk = grid_out.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                yield chunk
+
+        return FileDownload(
+            filename=version.get("filename", "document"),
+            content_type=detected_type,
+            size=int(version.get("size", 0)),
+            iterator=stream(),
+        )
+
     # -- Vérification et correction (Member 1) ------------------------------
     # statut_verification est indépendant de statut (cycle de vie UML
     # actif/supprime, géré par Member 2) : la vérification ne modifie

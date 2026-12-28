@@ -632,3 +632,60 @@ class TestDelete:
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert "documents:delete" in response.json()["detail"]
         mock_service_cls.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Aperçu sécurisé (Phase 2)
+# ---------------------------------------------------------------------------
+
+class TestDocumentPreview:
+    @patch("app.modules.documents.router.DocumentService")
+    def test_preview_streams_bytes_with_safe_headers(self, mock_service_cls):
+        override_user(make_ged_user())
+        service = mock_service_cls.return_value
+        service.preview_version.return_value = make_download()
+
+        response = client.get(
+            f"/api/v1/documents/{VALID_ID}/versions/1/preview"
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.content == RAW_BYTES
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert "sandbox" in response.headers["content-security-policy"]
+        disposition = response.headers["content-disposition"]
+        assert disposition.startswith("inline;")
+        service.preview_version.assert_called_once_with(
+            VALID_ID, 1, viewer_id="ged-001", is_admin=False
+        )
+
+    @patch("app.modules.documents.router.DocumentService")
+    def test_preview_unsupported_returns_415(self, mock_service_cls):
+        override_user(make_ged_user())
+        service = mock_service_cls.return_value
+        service.preview_version.side_effect = UnsupportedFileTypeError(
+            "Aperçu non pris en charge pour ce fichier."
+        )
+
+        response = client.get(
+            f"/api/v1/documents/{VALID_ID}/versions/1/preview"
+        )
+
+        assert response.status_code == (
+            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE
+        )
+
+    @patch("app.modules.documents.router.DocumentService")
+    def test_preview_inaccessible_returns_404(self, mock_service_cls):
+        override_user(make_ged_user())
+        service = mock_service_cls.return_value
+        service.preview_version.side_effect = DocumentNotFoundError(
+            "Document introuvable."
+        )
+
+        response = client.get(
+            f"/api/v1/documents/{VALID_ID}/versions/1/preview"
+        )
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND

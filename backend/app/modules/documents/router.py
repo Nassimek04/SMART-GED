@@ -167,6 +167,31 @@ def _file_response(download: FileDownload) -> StreamingResponse:
     )
 
 
+def _preview_response(download: FileDownload) -> StreamingResponse:
+    """Réponse d'aperçu inline durcie (Phase 2).
+
+    Ces en-têtes ne remplacent pas la validation effectuée côté client :
+    le contenu prévisualisé transite par un Blob authentifié, jamais par
+    une URL publique ni un jeton en query string.
+    """
+    disposition = _content_disposition(download.filename).replace(
+        "attachment;", "inline;", 1
+    )
+    headers = {
+        "Content-Disposition": disposition,
+        "Content-Length": str(download.size),
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Referrer-Policy": "no-referrer",
+    }
+    return StreamingResponse(
+        download.iterator,
+        media_type=download.content_type,
+        headers=headers,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Upload
 # ---------------------------------------------------------------------------
@@ -565,6 +590,36 @@ def download_document_version(
     except Exception as e:
         raise handle_document_error(e)
     return _file_response(download)
+
+
+@router.get(
+    "/{document_id}/versions/{version}/preview",
+    summary="Prévisualiser une version (PDF/PNG/JPEG validés)",
+)
+def preview_document_version(
+    document_id: str,
+    version: int,
+    current_user: User = Depends(
+        require_permission("documents:read")
+    ),
+) -> StreamingResponse:
+    """Stream une version prévisualisable depuis GridFS.
+
+    Authentification et permissions identiques au téléchargement ;
+    seuls les PDF/PNG/JPEG dont la signature réelle est valide sont
+    servis (415 sinon). Les octets d'origine ne sont jamais modifiés.
+    """
+    service = DocumentService()
+    try:
+        preview = service.preview_version(
+            document_id,
+            version,
+            viewer_id=current_user.id,
+            is_admin=_is_admin(current_user),
+        )
+    except Exception as e:
+        raise handle_document_error(e)
+    return _preview_response(preview)
 
 
 @router.post(

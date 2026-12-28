@@ -457,6 +457,39 @@ class ApiClient {
     );
   }
 
+  /**
+   * Récupère les octets d'aperçu d'une version (PDF/PNG/JPEG validés
+   * côté serveur). Le jeton reste dans l'en-tête Authorization : jamais
+   * en query string. Retourne le Blob et le type canonique renvoyé.
+   */
+  async previewDocumentVersion(
+    documentId: string,
+    version: number,
+    signal?: AbortSignal
+  ): Promise<{ blob: Blob; contentType: string }> {
+    const headers: Record<string, string> = {};
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+    const response = await fetch(
+      `${API_BASE_URL}/documents/${documentId}/versions/${version}/preview`,
+      { headers, signal }
+    );
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const message = errorData.detail || `Erreur HTTP ${response.status}`;
+      throw new ApiError(response.status, message);
+    }
+    const blob = await response.blob();
+    const contentType = (
+      response.headers.get('Content-Type') || blob.type || ''
+    )
+      .split(';', 1)[0]
+      .trim()
+      .toLowerCase();
+    return { blob, contentType };
+  }
+
   // Analyse (Sprint 4)
 
   /** Lance ou relance l'analyse (OCR + NLP) de la version courante. */
