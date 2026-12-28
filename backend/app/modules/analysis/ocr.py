@@ -114,6 +114,17 @@ def extract_from_image(data: bytes) -> OcrResult:
     - Tesseract absent/langue absente → ``available=False`` + code clair.
     - Timeout ou échec de lecture → indisponible (aucun texte inventé).
     """
+    try:
+        with Image.open(io.BytesIO(data)) as opened:
+            return extract_from_pil_image(opened)
+    except (UnidentifiedImageError, OSError, ValueError):
+        return OcrResult(error_code=ERREUR_OCR_UNAVAILABLE, error_message=MESSAGE_ECHEC)
+
+
+def extract_from_pil_image(
+    image: Image.Image, *, timeout: float = OCR_TIMEOUT_SECONDS
+) -> OcrResult:
+    """OCR commun aux fichiers image et aux pages PDF rendues."""
     available, language, message = probe_ocr()
     if not available:
         return OcrResult(
@@ -123,25 +134,17 @@ def extract_from_image(data: bytes) -> OcrResult:
         )
 
     try:
-        with Image.open(io.BytesIO(data)) as opened:
-            try:
-                image = preprocess_image(opened)
-            except Exception:
-                image = _prepare_image(opened)
-            text = pytesseract.image_to_string(  # type: ignore[union-attr]
-                image,
-                lang=language,
-                timeout=OCR_TIMEOUT_SECONDS,
-            )
-    except (UnidentifiedImageError, OSError, ValueError):
-        return OcrResult(
-            available=False,
-            error_code=ERREUR_OCR_UNAVAILABLE,
-            error_message=MESSAGE_ECHEC,
+        try:
+            prepared = preprocess_image(image)
+        except Exception:
+            prepared = _prepare_image(image)
+        text = pytesseract.image_to_string(  # type: ignore[union-attr]
+            prepared, lang=language, timeout=timeout,
         )
-    except Exception:
-        # Timeout OCR ou erreur Tesseract : indisponible, jamais de faux
-        # texte.
+    except Exception as exc:
+        if isinstance(exc, RuntimeError) and str(exc) == "Tesseract process timeout":
+            return OcrResult(language=language, error_code="ocr_timeout",
+                             error_message="Délai maximal de reconnaissance OCR dépassé.")
         return OcrResult(
             available=False,
             error_code=ERREUR_OCR_UNAVAILABLE,

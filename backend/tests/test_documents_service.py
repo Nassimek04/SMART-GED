@@ -1355,3 +1355,85 @@ class TestVerificationCorrection:
         s.corriger_champ_obligatoire(VALID_ID, "numero", "F-99", corrected_by="user-1")
         assert s.get_verification_status(VALID_ID, viewer_id="user-1").statut_verification == "complet"
         assert s.verify_document_metadata(VALID_ID, viewer_id="user-1", is_admin=False).statut_verification == "complet"
+
+
+# ---------------------------------------------------------------------------
+# Aperçu sécurisé (Phase 2) : signatures réelles + accès + suppression
+# ---------------------------------------------------------------------------
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"contenu-image-png"
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"contenu-image-jpeg"
+
+
+class TestPreviewVersion:
+    def _preview(self, env, **kwargs):
+        return DocumentService().preview_version(
+            VALID_ID, 1, viewer_id="user-1", is_admin=False, **kwargs
+        )
+
+    def test_pdf_accepted_and_bytes_preserved(self, env):
+        seed_document(env)
+        content = b"%PDF-1.4 corps exact \x00\x01"
+        seed_version(env, content=content)
+        preview = self._preview(env)
+        assert preview.content_type == "application/pdf"
+        assert preview.size == len(content)
+        assert b"".join(preview.iterator) == content
+
+    def test_png_with_generic_declared_type_detected(self, env):
+        seed_document(env)
+        seed_version(
+            env, content=PNG_BYTES, filename="scan.png",
+            content_type="application/octet-stream",
+        )
+        preview = self._preview(env)
+        assert preview.content_type == "image/png"
+        assert b"".join(preview.iterator) == PNG_BYTES
+
+    def test_jpeg_accepted(self, env):
+        seed_document(env)
+        seed_version(
+            env, content=JPEG_BYTES, filename="photo.jpg",
+            content_type="image/jpeg",
+        )
+        preview = self._preview(env)
+        assert preview.content_type == "image/jpeg"
+        assert b"".join(preview.iterator) == JPEG_BYTES
+
+    def test_unsupported_signature_rejected(self, env):
+        seed_document(env)
+        seed_version(
+            env, content=b"texte brut", filename="note.txt",
+            content_type="text/plain",
+        )
+        with pytest.raises(UnsupportedFileTypeError):
+            self._preview(env)
+
+    def test_declared_type_mismatch_rejected(self, env):
+        seed_document(env)
+        # MIME déclaré PDF mais octets PNG : incohérence → refus.
+        seed_version(env, content=PNG_BYTES, filename="piege.pdf")
+        with pytest.raises(UnsupportedFileTypeError):
+            self._preview(env)
+
+    def test_deleted_document_rejected_even_for_admin(self, env):
+        seed_document(env, statut="supprime")
+        seed_version(env)
+        with pytest.raises(DocumentNotFoundError):
+            DocumentService().preview_version(
+                VALID_ID, 1, viewer_id="admin-1", is_admin=True
+            )
+
+    def test_other_user_preview_is_404(self, env):
+        seed_document(env, owner_id="user-1")
+        seed_version(env)
+        with pytest.raises(DocumentNotFoundError):
+            DocumentService().preview_version(
+                VALID_ID, 1, viewer_id="ged-002", is_admin=False
+            )
+
+    def test_version_of_another_document_is_404(self, env):
+        seed_document(env)
+        seed_version(env, doc_id=OTHER_ID)
+        with pytest.raises(DocumentVersionNotFoundError):
+            self._preview(env)

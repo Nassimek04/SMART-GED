@@ -6,7 +6,12 @@ les messages retour.
 """
 
 import io
+import json
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from app.modules.analysis.exceptions import UnsupportedAnalysisFormatError
@@ -16,7 +21,6 @@ from app.modules.analysis.model import (
     ERREUR_OCR_UNAVAILABLE,
     EXTRACTABLE_EXTENSIONS,
     MAX_DOCX_ITEMS,
-    MAX_PDF_PAGES,
     MAX_SHAPES_PER_SLIDE,
     MAX_SLIDES,
     MAX_SHEETS,
@@ -33,7 +37,10 @@ from app.modules.analysis.model import (
     IMAGE_EXTENSIONS,
 )
 from app.modules.analysis.ocr import extract_from_image
-from app.modules.documents.model import get_extension
+from app.modules.analysis.pdf_process_limits import bound_pdf_process
+from app.modules.documents.model import MAX_FILE_SIZE, get_extension
+
+PDF_TIMEOUT_SECONDS = 75
 
 
 @dataclass
@@ -103,53 +110,45 @@ def _extract_txt(data: bytes) -> ExtractionResult:
 
 
 def _extract_pdf(data: bytes) -> ExtractionResult:
-    """Texte page par page via pypdf, pages sans texte ignorées."""
-    try:
-        from pypdf import PdfReader
+    """Confine le parsing, le rendu et Tesseract à un processus borné."""
+    if len(data) > MAX_FILE_SIZE:
+        return _failed(METHODE_PDF_TEXT, "pdf_limits", "Le PDF dépasse 20 Mio.")
 
-        reader = PdfReader(io.BytesIO(data))
-        pages = reader.pages[:MAX_PDF_PAGES]
-        total = len(reader.pages)
-        fragments: list[str] = []
-        with_text = 0
-        for page in pages:
-            try:
-                page_text = (page.extract_text() or "").strip()
-            except Exception:
-                page_text = ""
-            if page_text:
-                with_text += 1
-                fragments.append(page_text)
-    except Exception:
-        return _failed(
-            METHODE_PDF_TEXT,
-            ERREUR_EXTRACTION,
-            "Impossible de lire le contenu du fichier.",
-        )
-
-    if not fragments:
-        return _failed(
-            METHODE_PDF_TEXT,
-            ERREUR_NO_TEXT,
-            "Ce PDF ne contient pas de texte extractible. L'OCR des PDF "
-            "n'est pas disponible sur ce serveur.",
-        )
-
-    result = ExtractionResult(
-        text="\n\n".join(fragments),
-        method=METHODE_PDF_TEXT,
-        pages_total=total,
-        pages_with_text=with_text,
+    allowed = {
+        "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR",
+        "TESSDATA_PREFIX", "LANG", "LC_ALL",
+    }
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    env.update(
+        PYTHONPATH=str(Path(__file__).resolve().parents[3]),
+        PYTHONIOENCODING="utf-8",
+        OPENBLAS_NUM_THREADS="1",
+        OMP_THREAD_LIMIT="1",
     )
-    if with_text < total:
-        # Certaines pages n'ont aucun texte : on ne prétend pas les avoir
-        # lues, et l'OCR PDF n'est pas exécuté (pas d'outil local propre).
-        result.error_code = ERREUR_OCR_UNAVAILABLE
-        result.error_message = (
-            f"{total - with_text} page(s) sans texte extractible ; "
-            "l'OCR des PDF n'est pas disponible sur ce serveur."
-        )
-    return result
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-m", "app.modules.analysis.pdf_worker"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=os.name != "nt",
+        ) as process:
+            try:
+                with bound_pdf_process(process):
+                    output, _ = process.communicate(data, timeout=PDF_TIMEOUT_SECONDS)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            if process.returncode == 0:
+                return ExtractionResult(**json.loads(output))
+    except subprocess.TimeoutExpired:
+        return _failed(METHODE_PDF_TEXT, "pdf_timeout",
+                       "Délai maximal de traitement du PDF dépassé.")
+    except (OSError, ValueError, TypeError):
+        pass
+    return _failed(METHODE_PDF_TEXT, ERREUR_EXTRACTION,
+                   "Lecture du PDF impossible dans les limites de traitement.")
 
 
 def _extract_docx(data: bytes) -> ExtractionResult:
@@ -345,7 +344,7 @@ def extract_text(
     if extension == "txt":
         result = _extract_txt(data)
     elif extension == "pdf":
-        result = _extract_pdf(data)
+        return _extract_pdf(data)
     elif extension == "docx":
         result = _extract_docx(data)
     elif extension == "xlsx":

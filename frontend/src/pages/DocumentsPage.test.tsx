@@ -25,6 +25,7 @@ vi.mock('../api/client', () => ({
     restoreDocumentVersion: vi.fn(),
     downloadDocument: vi.fn(),
     downloadDocumentVersion: vi.fn(),
+    previewDocumentVersion: vi.fn().mockResolvedValue({ blob: new Blob(), contentType: 'text/plain' }),
     listCategories: vi.fn(),
     verifyDocument: vi.fn().mockResolvedValue({ document_id: 'doc-1', verifie: true, statut: 'actif', statut_verification: 'complet', category_id: null, category_nom: null, champs_obligatoires: [], champs_ok: [], champs_manquants: [], champs_invalides: [], erreurs: [], completeness_percent: 100, metadata: {} }),
     correctDocumentField: vi.fn(),
@@ -262,6 +263,9 @@ function mockList(
   (apiClient.searchDocuments as ReturnType<typeof vi.fn>).mockResolvedValue(
     makePaginated(documents)
   );
+  vi.mocked(apiClient.getDocument).mockImplementation(async id =>
+    documents.find(doc => (doc as { id: string }).id === id) as Awaited<ReturnType<typeof apiClient.getDocument>>,
+  );
   (apiClient.listCategories as ReturnType<typeof vi.fn>).mockResolvedValue(
     makePaginated(categories)
   );
@@ -467,7 +471,7 @@ describe('DocumentsPage', () => {
       makeDocument()
     );
     (
-      apiClient.downloadDocument as ReturnType<typeof vi.fn>
+      apiClient.downloadDocumentVersion as ReturnType<typeof vi.fn>
     ).mockResolvedValue(undefined);
 
     renderPage();
@@ -480,12 +484,13 @@ describe('DocumentsPage', () => {
 
     const dialog = screen.getByRole('dialog', { name: /facture fournisseur/i });
     await userEventInstance.click(
-      within(dialog).getByRole('button', { name: /^télécharger$/i })
+      within(dialog).getByRole('button', { name: 'Télécharger la version v1' })
     );
 
     await waitFor(() => {
-      expect(apiClient.downloadDocument).toHaveBeenCalledWith(
+      expect(apiClient.downloadDocumentVersion).toHaveBeenCalledWith(
         'doc-1',
+        1,
         'facture.pdf'
       );
     });
@@ -590,6 +595,38 @@ describe('DocumentsPage', () => {
     expect(screen.getByText('Version 1 restaurée')).toBeInTheDocument();
   });
 
+  test('opens the selected historical preview and downloads that version on fallback', async () => {
+    mockList([makeDocument({ current_version: 2 })]);
+    vi.mocked(apiClient.listDocumentVersions).mockResolvedValue([
+      makeVersion({ id: 'ver-2', version: 2 }),
+      makeVersion({ filename: 'original.pdf' }),
+    ]);
+    vi.mocked(apiClient.previewDocumentVersion).mockImplementation(
+      async (_, version) => {
+        if (version === 1) throw new ApiError(415, 'Format non pris en charge');
+        return { blob: new Blob(), contentType: 'text/plain' };
+      },
+    );
+
+    renderPage();
+    await userEventInstance.click(await screen.findByTitle('Ouvrir'));
+    await userEventInstance.click(screen.getByRole('button', { name: /^historique$/i }));
+
+    const row = await screen.findByRole('row', { name: /original\.pdf/i });
+    await userEventInstance.click(within(row).getByRole('button', { name: 'Aperçu' }));
+
+    const preview = await screen.findByRole('region', { name: 'Aperçu du document' });
+    expect(within(preview).getByRole('heading')).toHaveTextContent('v1 · original.pdf');
+    expect(apiClient.previewDocumentVersion).toHaveBeenCalledWith(
+      'doc-1', 1, expect.any(AbortSignal)
+    );
+    await userEventInstance.click(
+      await within(preview).findByRole('button', { name: 'Télécharger le fichier' })
+    );
+    expect(apiClient.downloadDocumentVersion).toHaveBeenCalledWith('doc-1', 1, 'original.pdf');
+    vi.mocked(apiClient.previewDocumentVersion).mockResolvedValue({ blob: new Blob(), contentType: 'text/plain' });
+  });
+
   test('should delete a document with confirmation', async () => {
     mockList([makeDocument()]);
     (apiClient.getDocument as ReturnType<typeof vi.fn>).mockResolvedValue(
@@ -651,7 +688,7 @@ describe('DocumentsPage', () => {
 
     // Lecture autorisée
     expect(
-      within(dialog).getByRole('button', { name: /^télécharger$/i })
+      within(dialog).getByRole('button', { name: 'Télécharger la version v1' })
     ).toBeInTheDocument();
     expect(
       within(dialog).getByRole('button', { name: /^historique$/i })
@@ -801,7 +838,7 @@ describe('DocumentsPage', () => {
     expect(
       within(dialog).getByText('Métadonnées suggérées')
     ).toBeInTheDocument();
-    expect(within(dialog).getByText('12500')).toBeInTheDocument();
+    expect(within(dialog).getByText(/Suggérée : 12500/)).toBeInTheDocument();
     expect(
       within(dialog).getByRole('button', { name: /voir plus/i })
     ).toBeInTheDocument();
@@ -943,10 +980,9 @@ describe('DocumentsPage', () => {
       ).toHaveBeenCalledWith('doc-1');
     });
     expect(screen.getByText('Suggestion appliquée')).toBeInTheDocument();
-    // Le document est rechargé après l'application (le détail initial
-    // provient de la liste : ce rechargement est le 1er appel getDocument).
+    // Le détail est chargé à l’ouverture, puis à nouveau après l’application.
     await waitFor(() => {
-      expect(apiClient.getDocument).toHaveBeenCalledTimes(1);
+      expect(apiClient.getDocument).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -1229,7 +1265,8 @@ describe('DocumentsPage Member 2 — validation définitive', () => {
     });
     expect(screen.getByText('Document validé')).toBeInTheDocument();
     await waitFor(() => {
-      expect(within(dialog).getByText('Validé')).toBeInTheDocument();
+      expect(within(within(dialog).getByRole('region', { name: 'Validation définitive' }))
+        .getByText('Validé')).toBeInTheDocument();
     });
   });
 

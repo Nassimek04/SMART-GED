@@ -29,16 +29,19 @@ interface Props {
   onRefreshed?: () => Promise<void> | void;
   suggestions?: Array<{ field_name: string; value: unknown }>;
   analysis?: DocumentAnalysis | null;
+  showAnalysisSummary?: boolean;
 }
 
-export function VerificationPanel({ document, category, canWrite, onRefreshed, suggestions, analysis }: Props) {
+export function VerificationPanel({ document, category, canWrite, onRefreshed, suggestions, analysis, showAnalysisSummary = true }: Props) {
   const { showToast } = useToast();
   const [verification, setVerification] = useState<VerificationResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [apiErr, setApiErr] = useState<string | null>(null);
-  const [currentAnalysis, setCurrentAnalysis] = useState<DocumentAnalysis | null>(analysis ?? null);
+  const [analysisResult, setCurrentAnalysis] = useState<DocumentAnalysis | null>(analysis ?? null);
+  const currentAnalysis = analysisResult?.document_id === document.id &&
+    analysisResult?.version === document.current_version ? analysisResult : null;
   const [busyFields, setBusyFields] = useState<Record<string, boolean>>({});
   const [docRevision, setDocRevision] = useState<number | undefined>(document.metadata_revision);
   const [baseMetadata, setBaseMetadata] = useState<Record<string, unknown> | null>(null);
@@ -132,6 +135,7 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
       const r = await apiClient.verifyDocument(document.id);
       setVerification(r);
       showToast('success', 'Vérification terminée');
+      await onRefreshed?.();
     } catch (err) {
       const m = err instanceof ApiError ? err.message : 'Échec de la vérification';
       setApiErr(m); showToast('error', m);
@@ -232,15 +236,18 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
         </>
       ) : null}
       {apiErr && <div className="form-error" role="alert">{apiErr}</div>}
+      {currentAnalysis && !suggestedEntries.length && currentAnalysis.provider && (
+        <p className="form-hint">Source de l’analyse : {providerLabel}</p>
+      )}
       {currentAnalysis && suggestedEntries.length > 0 && (
         <section className="ai-suggestions" aria-label="Suggestions de l'analyse IA">
-          <h4>Suggestions de l'analyse</h4>
+          <h4>Métadonnées suggérées</h4>
           <dl className="verification-context">
             <div><dt>Source</dt><dd>{providerLabel}</dd></div>
             {!!currentAnalysis.analysis_outcome && <div><dt>Résultat</dt><dd>{currentAnalysis.analysis_outcome}</dd></div>}
-            <div><dt>Catégorie prédite</dt><dd>{currentAnalysis.predicted_category_name ?? '—'}</dd></div>
+            {showAnalysisSummary && <div><dt>Catégorie prédite</dt><dd>{currentAnalysis.predicted_category_name ?? '—'}</dd></div>}
           </dl>
-          {!!currentAnalysis.resume && <p className="ai-resume">{currentAnalysis.resume}</p>}
+          {showAnalysisSummary && !!currentAnalysis.resume && <p className="ai-resume">{currentAnalysis.resume}</p>}
           {!!currentAnalysis.fallback_reason && (
             <p className="form-hint" role="status">Mode dégradé : l'analyse IA est indisponible ({currentAnalysis.fallback_reason}) ; suggestions déterministes affichées.</p>
           )}
@@ -256,10 +263,10 @@ export function VerificationPanel({ document, category, canWrite, onRefreshed, s
               return (
                 <li key={field} className="ai-suggestion-field">
                   <strong>{labelForField(field)}</strong>
-                  <span> Actuelle : {fmtValue(document.metadata[field])}</span>
-                  <span> Suggérée : {fmtValue(suggestedValue)}</span>
+                   <span> Actuelle : {fmtValue(document.metadata[field])}</span>
+                   <span> Suggérée : {fmtValue(suggestedValue)}</span>
                   {source && <span className="status-badge neutral">{SOURCE_LABELS[source] ?? source}</span>}
-                  {!!evidenceText && <span className="ai-evidence"> Preuve : {evidenceText}</span>}
+                   {!!evidenceText && <span className="ai-evidence"> Preuve textuelle : {evidenceText}</span>}
                   {disagreement && (
                     <span className="form-hint" role="alert">
                       Désaccord IA/déterministe — revue requise avant décision

@@ -14,6 +14,8 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from '../components/Toast';
 import { apiClient, ApiError } from '../api/client';
 import { VerificationPanel } from '../components/VerificationPanel';
+import { CameraAcquisition } from '../components/CameraAcquisition';
+import { ReviewOriginal } from '../components/ReviewOriginal';
 import { Icon } from '../components/Icon';
 import { Modal } from '../components/Modal';
 import { WorkspaceHeader } from '../components/WorkspaceHeader';
@@ -39,6 +41,8 @@ import type {
 const PAGE_SIZE = 20;
 const HISTORY_PAGE_SIZE = 20;
 const DOCUMENT_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.txt', '.docx', '.xlsx', '.pptx'];
+const SCAN_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg'];
+type UploadSource = 'file' | 'camera' | 'scanner-file';
 
 const FILE_TYPE_LABELS: Record<string, string> = {
   'application/pdf': 'PDF',
@@ -264,7 +268,8 @@ function buildMetadata(
 }
 
 export function DocumentsPage() {
-  const aiView = new URLSearchParams(useLocation().search).get('vue') === 'ia';
+  const location = useLocation();
+  const aiView = new URLSearchParams(location.search).get('vue') === 'ia';
   const analysisHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
   const [openAtAnalysis, setOpenAtAnalysis] = useState(false);
@@ -305,6 +310,10 @@ export function DocumentsPage() {
   const [detail, setDetail] = useState<DetailState>(null);
   const [versions, setVersions] = useState<DocumentVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
+  const [historicalVersion, setHistoricalVersion] = useState<DocumentVersion | null>(null);
+  const versionsRequest = useRef(0);
+  const isHistorical = historicalVersion !== null &&
+    historicalVersion.version !== detail?.doc.current_version;
 
   const [editOpen, setEditOpen] = useState(false);
   const [editForm, setEditForm] = useState<EditFormState>({
@@ -340,7 +349,10 @@ export function DocumentsPage() {
   const [validationError, setValidationError] = useState<string | null>(null);
 
   // Analyse (Sprint 4)
-  const [analysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
+  const [loadedAnalysis, setAnalysis] = useState<DocumentAnalysis | null>(null);
+  const analysisRequest = useRef(0);
+  const analysis = loadedAnalysis?.document_id === detail?.doc.id &&
+    loadedAnalysis?.version === detail?.doc.current_version ? loadedAnalysis : null;
   const [analysisLoading, setAnalysisLoading] = useState(false);
   const [analysisRunning, setAnalysisRunning] = useState(false);
   const [analysisApplying, setAnalysisApplying] = useState(false);
@@ -348,6 +360,11 @@ export function DocumentsPage() {
   const [analysisTextExpanded, setAnalysisTextExpanded] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [uploadSource, setUploadSource] = useState<UploadSource>('file');
+
+  useEffect(() => {
+    setUploadOpen(false);
+  }, [location.key]);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const analysisKeysRef = useRef<Map<string, string>>(new Map());
   const prevDetailLifecycleRef = useRef<string | null>(null);
@@ -457,6 +474,7 @@ export function DocumentsPage() {
   // Upload
   // -----------------------------------------------------------------------
   const openUpload = () => {
+    setUploadSource('file');
     setUploadForm(emptyUploadForm());
     setUploadError(null);
     setUploadOpen(true);
@@ -464,6 +482,12 @@ export function DocumentsPage() {
 
   const closeUpload = () => {
     setUploadOpen(false);
+    setUploadError(null);
+  };
+
+  const chooseUploadSource = (source: UploadSource) => {
+    setUploadSource(source);
+    setUploadForm(prev => ({ ...prev, file: null }));
     setUploadError(null);
   };
 
@@ -476,8 +500,12 @@ export function DocumentsPage() {
     event.preventDefault();
     setUploadError(null);
 
-    const fileError = fileValidationError(uploadForm.file);
-    if (fileError || !uploadForm.file) {
+    const file = uploadForm.file;
+    const fileError = uploadSource === 'scanner-file' && file &&
+      !SCAN_EXTENSIONS.some(extension => file.name.toLowerCase().endsWith(extension))
+      ? 'Sélectionnez un PDF, PNG ou JPEG produit par le scanner.'
+      : fileValidationError(file);
+    if (fileError || !file) {
       setUploadError(fileError);
       return;
     }
@@ -501,7 +529,7 @@ export function DocumentsPage() {
     setSubmitting(true);
     try {
       const formData = new FormData();
-      formData.append('file', uploadForm.file);
+      formData.append('file', file);
       if (uploadForm.titre.trim()) {
         formData.append('titre', uploadForm.titre.trim());
       }
@@ -533,6 +561,7 @@ export function DocumentsPage() {
   // -----------------------------------------------------------------------
   const loadAnalysis = useCallback(
     async (docId: string, opts?: { silent?: boolean }) => {
+      const request = ++analysisRequest.current;
       if (!opts?.silent) {
         setAnalysisLoading(true);
         setAnalysis(null);
@@ -541,8 +570,9 @@ export function DocumentsPage() {
       }
       try {
         const data = await apiClient.getDocumentAnalysis(docId);
-        setAnalysis(data ?? null);
+        if (request === analysisRequest.current) setAnalysis(data ?? null);
       } catch (err) {
+        if (request !== analysisRequest.current) return;
         if (err instanceof ApiError && err.status === 404) {
           // Pas d'analyse : état « non analysé », pas une erreur.
           setAnalysis(null);
@@ -555,7 +585,7 @@ export function DocumentsPage() {
           showToast('error', message);
         }
       } finally {
-        if (!opts?.silent) setAnalysisLoading(false);
+        if (request === analysisRequest.current) setAnalysisLoading(false);
       }
     },
     [showToast]
@@ -566,32 +596,27 @@ export function DocumentsPage() {
   // -----------------------------------------------------------------------
   useEffect(() => {
     const heading = analysisHeading.current;
-    if (!openAtAnalysis || detail?.tab !== 'info' || !heading) return;
-
-    focusDetailHeading(heading);
-    const body = heading.closest('.modal-body');
-    if (!body || typeof ResizeObserver === 'undefined') return;
-
-    // Verification data above the heading can arrive after the dialog opens.
-    const observer = new ResizeObserver(() => {
-      if (document.activeElement === heading) heading.scrollIntoView({ block: 'start' });
-    });
-    observer.observe(body);
-    return () => observer.disconnect();
-  }, [detail?.tab, openAtAnalysis]);
+    if (openAtAnalysis && detail?.tab === 'info' && !isHistorical && heading) {
+      focusDetailHeading(heading);
+      setOpenAtAnalysis(false);
+    }
+  }, [detail?.tab, isHistorical, openAtAnalysis]);
 
   const openDetail = (doc: GedDocument, atAnalysis = false) => {
     setOpenAtAnalysis(atAnalysis);
+    setHistoricalVersion(null);
     setDetail({ doc, tab: 'info' });
     setVersions([]);
     setHistoryEvents([]);
     setHistoryTotal(0);
     setHistoryPage(1);
     setHistoryError(null);
-    void loadAnalysis(doc.id);
   };
 
   const closeDetail = () => {
+    setHistoricalVersion(null);
+    ++versionsRequest.current;
+    ++analysisRequest.current;
     setDetail(null);
     setVersions([]);
     setHistoryEvents([]);
@@ -603,11 +628,23 @@ export function DocumentsPage() {
     setAnalysisTextExpanded(false);
   };
 
+  const detailId = detail?.doc.id;
+  const currentVersion = detail?.doc.current_version;
+  useEffect(() => {
+    if (detailId) {
+      setAnalysisTextExpanded(false);
+      void loadAnalysis(detailId);
+    }
+  }, [detailId, currentVersion, loadAnalysis]);
+
   const refreshDetail = useCallback(async (docId: string) => {
     try {
       const fresh = await apiClient.getDocument(docId);
+      if (!fresh || fresh.id !== docId) return null;
       setDetail(prev =>
-        prev && prev.doc.id === docId
+        prev && prev.doc.id === docId &&
+          fresh.current_version >= prev.doc.current_version &&
+          (fresh.metadata_revision ?? 0) >= (prev.doc.metadata_revision ?? 0)
           ? { ...prev, doc: mergeDocumentRefresh(prev.doc, fresh) }
           : prev
       );
@@ -616,6 +653,10 @@ export function DocumentsPage() {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    if (detailId) void refreshDetail(detailId);
+  }, [detailId, refreshDetail]);
 
   // Rafraîchissement borné tant qu'un traitement automatique est en cours.
   const hasProcessingInList = documents.some(doc =>
@@ -701,17 +742,25 @@ export function DocumentsPage() {
   }, [aiView, canRead, loadIaQueues]);
 
   const loadVersions = useCallback(async (docId: string) => {
+    const request = ++versionsRequest.current;
     setVersionsLoading(true);
     try {
       const data = await apiClient.listDocumentVersions(docId);
-      setVersions(data);
+      if (request === versionsRequest.current) {
+        setVersions((data ?? []).filter(version => version.document_id === docId));
+      }
     } catch (err) {
+      if (request !== versionsRequest.current) return;
       const message = errorMessage(err, 'Erreur lors du chargement');
       showToast('error', message);
     } finally {
-      setVersionsLoading(false);
+      if (request === versionsRequest.current) setVersionsLoading(false);
     }
   }, [showToast]);
+
+  useEffect(() => {
+    if (canRead && detailId) void loadVersions(detailId);
+  }, [canRead, detailId, currentVersion, loadVersions]);
 
   const loadHistory = useCallback(
     async (docId: string, pageToLoad = 1, append = false) => {
@@ -858,21 +907,6 @@ export function DocumentsPage() {
   // -----------------------------------------------------------------------
   // Téléchargement
   // -----------------------------------------------------------------------
-  const handleDownload = async (doc: GedDocument) => {
-    try {
-      await apiClient.downloadDocument(
-        doc.id,
-        doc.current_file?.filename || `${doc.titre}`
-      );
-      showToast('success', 'Téléchargement démarré');
-    } catch (err) {
-      showToast(
-        'error',
-        errorMessage(err, 'Erreur lors du téléchargement')
-      );
-    }
-  };
-
   const handleDownloadVersion = async (
     doc: GedDocument,
     version: DocumentVersion
@@ -1122,14 +1156,20 @@ export function DocumentsPage() {
         validated_at: result.validated_at,
         rejection_reason: result.rejection_reason,
       };
+      const withValidation = <T extends GedDocument,>(doc: T): T => ({
+        ...doc,
+        ...fields,
+        lifecycle_status: result.validation_status === 'validated' ? 'VALIDE'
+          : doc.lifecycle_status === 'VALIDE' ? undefined : doc.lifecycle_status,
+      });
       setDetail(prev =>
         prev && prev.doc.id === result.document_id
-          ? { ...prev, doc: { ...prev.doc, ...fields } }
+          ? { ...prev, doc: withValidation(prev.doc) }
           : prev
       );
       setDocuments(prev =>
         prev.map(doc =>
-          doc.id === result.document_id ? { ...doc, ...fields } : doc
+          doc.id === result.document_id ? withValidation(doc) : doc
         )
       );
       showToast(
@@ -1648,21 +1688,35 @@ export function DocumentsPage() {
             )}
 
             <div className="form-group">
-              <label htmlFor="doc-file">Fichier *</label>
-              <input
-                id="doc-file"
-                type="file"
-                  accept={DOCUMENT_EXTENSIONS.join(',')}
-                  aria-describedby="doc-file-hint"
-                onChange={event =>
-                  setUploadForm(prev => ({
-                    ...prev,
-                    file: event.target.files?.[0] ?? null,
-                  }))
-                }
-                />
-                <p className="form-hint" id="doc-file-hint">{FILE_HINT}</p>
+              <label htmlFor="doc-source">Source du document</label>
+              <select id="doc-source" value={uploadSource} disabled={submitting}
+                onChange={event => chooseUploadSource(event.target.value as UploadSource)}>
+                <option value="file">Fichier</option>
+                <option value="camera">Caméra</option>
+                <option value="scanner-file">Fichier issu d’un scanner</option>
+              </select>
             </div>
+            {uploadSource === 'camera' ? (
+              <CameraAcquisition disabled={submitting}
+                onFile={file => setUploadForm(prev => ({ ...prev, file }))}
+                onCancel={() => chooseUploadSource('file')} />
+            ) : (
+              <div className="form-group">
+                <label htmlFor="doc-file">Fichier *</label>
+                <input key={uploadSource} id="doc-file" type="file" disabled={submitting}
+                  accept={(uploadSource === 'scanner-file' ? SCAN_EXTENSIONS : DOCUMENT_EXTENSIONS).join(',')}
+                  aria-describedby="doc-file-hint"
+                  onChange={event => setUploadForm(prev => ({
+                    ...prev, file: event.target.files?.[0] ?? null,
+                  }))}
+                />
+                <p className="form-hint" id="doc-file-hint">
+                  {uploadSource === 'scanner-file'
+                    ? 'Enregistrez le document avec le logiciel du scanner, puis choisissez le PDF, PNG ou JPEG (20 Mio maximum). SmartGED ne commande pas directement le scanner.'
+                    : FILE_HINT}
+                </p>
+              </div>
+            )}
 
             <div className="form-group">
               <label htmlFor="doc-titre">Titre</label>
@@ -1755,7 +1809,7 @@ export function DocumentsPage() {
               <button
                 type="submit"
                 className="btn btn-primary"
-                disabled={submitting}
+                disabled={submitting || (uploadSource === 'camera' && !uploadForm.file)}
               >
                 {submitting ? <><span className="spinner-small" aria-hidden="true" /> Upload en cours…</> : 'Uploader'}
               </button>
@@ -1768,20 +1822,62 @@ export function DocumentsPage() {
       {/* Modale détail                                                      */}
       {/* ----------------------------------------------------------------- */}
       {detail && (
-        <Modal onClose={closeDetail} title={detail.doc.titre} wide view={detail.tab}>
-          {detail.tab === 'info' ? (
-            <>
-              <div className="action-buttons detail-analysis-links">
-                <button type="button" className="btn btn-secondary btn-sm"
-                  onClick={() => focusDetailHeading(analysisHeading.current)}>
-                  <Icon name="verify" /> Aller à l’analyse IA
-                </button>
-                <button type="button" className="btn btn-secondary btn-sm"
-                  onClick={() => focusDetailHeading(reviewHeading.current)}>
-                  Aller à la revue humaine
-                </button>
+        <Modal onClose={closeDetail} title={detail.doc.titre} className="review-modal" view={detail.tab}>
+          <div hidden={detail.tab !== 'info'}>
+            <div className="review-filebar">
+              <span>Version courante : v{detail.doc.current_version}</span>
+              <LifecycleBadge status={lifecycleOf(detail.doc)} />
+              {(canRead || canWrite) && <button type="button" className="btn btn-secondary btn-sm" onClick={showHistory}>
+                Historique
+              </button>}
+              {!isHistorical && (
+                <nav className="review-jumps" aria-label="Sections de la revue">
+                  <button type="button" className="btn btn-secondary btn-sm"
+                    onClick={() => focusDetailHeading(analysisHeading.current)}>
+                    <Icon name="verify" /> Aller à l’analyse IA
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm"
+                    onClick={() => focusDetailHeading(reviewHeading.current)}>
+                    Aller à la revue humaine
+                  </button>
+                </nav>
+              )}
+            </div>
+            <div className="review-desk">
+              {canRead && (
+                <ReviewOriginal
+                  document={detail.doc}
+                  versions={versions}
+                  selected={historicalVersion}
+                  loading={versionsLoading}
+                  onSelect={setHistoricalVersion}
+                  onDownloadVersion={version => void handleDownloadVersion(detail.doc, version)}
+                />
+              )}
+              {isHistorical && (
+                <section className="review-readonly" aria-label="Consultation historique">
+                  <h3>Consultation seule</h3>
+                  <p>
+                    Cette vue affiche uniquement le fichier de la version historique.
+                    L’analyse, les corrections et la validation concernent la version courante.
+                  </p>
+                </section>
+              )}
+              {/* Keep the current form mounted while consulting older files or history. */}
+              <div className="review-current" hidden={isHistorical}>
+              <div className="review-context">
+                <h3>Revue de la version v{detail.doc.current_version}</h3>
+                <p>Catégorie actuelle : <strong>{categoryLabel(detail.doc.category_id)}</strong></p>
+                <dl className="review-current-metadata">
+                  {Object.entries(detail.doc.metadata).map(([key, value]) => (
+                    <div key={key}><dt>{key}</dt><dd>{metaDisplay(value)}</dd></div>
+                  ))}
+                </dl>
+                {!Object.keys(detail.doc.metadata).length && <p>Aucune métadonnée enregistrée.</p>}
               </div>
-              <dl className="document-metadata">
+              <details className="review-details">
+                <summary>Informations du document</summary>
+                <dl className="document-metadata">
                 <dt>Description</dt>
                 <dd>{detail.doc.description || '—'}</dd>
                 <dt>Catégorie</dt>
@@ -1806,15 +1902,19 @@ export function DocumentsPage() {
                 <dd>{formatDate(detail.doc.date_creation)}</dd>
                 <dt>Modifié le</dt>
                 <dd>{formatDate(detail.doc.date_modification)}</dd>
-                <dt>Métadonnées</dt>
-                <dd>
-                  {Object.keys(detail.doc.metadata).length === 0
-                    ? '—'
-                    : Object.entries(detail.doc.metadata)
-                        .map(([key, value]) => `${key} : ${String(value)}`)
-                        .join(' | ')}
-                </dd>
-              </dl>
+                </dl>
+              </details>
+
+              <h3 className="review-heading" tabIndex={-1} ref={reviewHeading}>Revue humaine</h3>
+              <VerificationPanel
+                key={`${detail.doc.id}:${detail.doc.current_version}`}
+                analysis={analysis ?? null}
+                document={detail.doc}
+                category={detail.doc.category_id ? selectedCategory(detail.doc.category_id) ?? null : null}
+                canWrite={canWrite}
+                showAnalysisSummary={false}
+                onRefreshed={async () => { await refreshDetail(detail.doc.id); await loadDocuments(); }}
+              />
 
               <section
                 className="verification-panel validation-panel"
@@ -1895,16 +1995,6 @@ export function DocumentsPage() {
                   </p>
                 )}
               </section>
-
-              <h3 className="review-heading" tabIndex={-1} ref={reviewHeading}>Revue humaine</h3>
-              <VerificationPanel
-                key={detail.doc.id}
-                analysis={analysis ?? undefined}
-                document={detail.doc}
-                category={detail.doc.category_id ? selectedCategory(detail.doc.category_id) ?? null : null}
-                canWrite={canWrite}
-                onRefreshed={async () => { await refreshDetail(detail.doc.id); await loadDocuments(); }}
-              />
 
                 {/* ------------------------------------------------------ */}
                 {/* Analyse (Sprint 4)                                      */}
@@ -2072,23 +2162,6 @@ export function DocumentsPage() {
                         </>
                       )}
 
-                      {Object.keys(analysis.suggested_metadata).length >
-                        0 && (
-                        <>
-                          <h4>Métadonnées suggérées</h4>
-                          <dl className="analysis-metadata">
-                            {Object.entries(
-                              analysis.suggested_metadata
-                            ).map(([key, value]) => (
-                              <Fragment key={key}>
-                                <dt>{key}</dt>
-                                <dd>{metaDisplay(value)}</dd>
-                              </Fragment>
-                            ))}
-                          </dl>
-                        </>
-                      )}
-
                       {analysis.texte_extrait && (
                         <>
                           <h4>Texte extrait</h4>
@@ -2159,14 +2232,6 @@ export function DocumentsPage() {
                 </section>
 
               <div className="action-buttons document-actions">
-                {canRead && detail.doc.current_file && (
-                  <button
-                    className="btn btn-secondary"
-                    onClick={() => handleDownload(detail.doc)}
-                  >
-                    Télécharger
-                  </button>
-                )}
                 {canWrite && (
                   <>
                     <button
@@ -2181,15 +2246,7 @@ export function DocumentsPage() {
                     >
                       Nouvelle version
                     </button>
-                    <button className="btn btn-secondary" onClick={showHistory}>
-                      Historique
-                    </button>
                   </>
-                )}
-                {canRead && !canWrite && (
-                  <button className="btn btn-secondary" onClick={showHistory}>
-                    Historique
-                  </button>
                 )}
                 {canDelete && (
                   <button
@@ -2210,8 +2267,10 @@ export function DocumentsPage() {
                   Fermer
                 </button>
               </div>
-            </>
-          ) : (
+              </div>
+            </div>
+          </div>
+          {detail.tab === 'history' && (
             <>
               <section
                 className="history-section"
@@ -2331,6 +2390,17 @@ export function DocumentsPage() {
                           <td>{version.commentaire || '—'}</td>
                           <td className="actions-cell">
                             <div className="action-buttons">
+                              {canRead && detail.doc.statut === 'actif' && (
+                                  <button
+                                    className="btn btn-sm btn-secondary"
+                                    onClick={() => {
+                                      setHistoricalVersion(version.version === detail.doc.current_version ? null : version);
+                                      showInfo();
+                                    }}
+                                  >
+                                    Aperçu
+                                  </button>
+                                )}
                               <button
                                 className="btn btn-sm btn-secondary"
                                 onClick={() =>
